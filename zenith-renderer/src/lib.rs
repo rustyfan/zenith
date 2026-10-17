@@ -1,4 +1,5 @@
 mod ambient_occlusion;
+pub mod analyze;
 mod defer_shading;
 mod gpu_assets;
 mod hair;

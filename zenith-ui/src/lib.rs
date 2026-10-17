@@ -63,6 +63,18 @@ impl Egui {
         &self.context
     }
 
+    pub fn set_texture(
+        &mut self,
+        id: egui::TextureId,
+        texture: &Arc<zenith_rhi::Texture>,
+    ) -> Result<()> {
+        self.renderer.set_texture(&self.descriptors, id, texture)
+    }
+
+    pub fn remove_texture(&mut self, id: egui::TextureId) {
+        self.renderer.remove_texture(id);
+    }
+
     pub fn on_window_event(&mut self, event: &WindowEvent) -> bool {
         if self.is_detached() {
             return false;

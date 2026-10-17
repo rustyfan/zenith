@@ -116,6 +116,87 @@ fn enqueue(
 
 #[test]
 #[ignore = "requires Vulkan validation, Slang, and a supported GPU"]
+fn external_gpu_textures_preserve_colors_and_retire_in_flight() -> Result<()> {
+    std::env::set_current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
+    let _ = zenith_core::log::initialize(zenith_core::log::LevelFilter::Info);
+    let instance = Instance::new(&[], true)?;
+    ensure!(
+        instance.validation_enabled(),
+        "external texture test requires Vulkan validation"
+    );
+    let gpu = Gpu::new(
+        instance.clone(),
+        std::env::var("ZENITH_ADAPTER").ok().as_deref(),
+    )?;
+    {
+        let descriptors = Descriptors::new(&gpu, 64, 16)?;
+        for format in [vk::Format::R8G8B8A8_UNORM, vk::Format::R8G8B8A8_SRGB] {
+            let mut renderer = UiRenderer::new(&gpu)?;
+            let mut cache = ResourceCache::default();
+            let id = TextureId::User(0);
+            let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(8.0, 8.0));
+            let mut pending = Vec::new();
+            for color in [[0.25, 0.5, 0.75, 1.0], [0.0, 1.0, 0.0, 1.0]] {
+                let mut graph = RenderGraphBuilder::new(&gpu, &descriptors, &mut cache)?;
+                let source =
+                    graph.create_image(TextureDesc::color(2, 2, vk::Format::R8G8B8A8_UNORM))?;
+                graph.pass(
+                    "external_source",
+                    vec![source.write(Access::COPY_WRITE)],
+                    move |ctx| ctx.commands.clear_color(&ctx.image(source)?, color),
+                )?;
+                let texture = graph.export_image(source)?;
+                graph.record()?.submit()?.wait(10_000_000_000)?;
+                renderer.set_texture(&descriptors, id, &texture)?;
+                let binding = renderer.textures[&id].binding.clone();
+                renderer.set_texture(&descriptors, id, &texture)?;
+                assert!(Arc::ptr_eq(&binding, &renderer.textures[&id].binding));
+                assert!(renderer
+                    .set_texture(&descriptors, TextureId::Managed(7), &texture)
+                    .is_err());
+                pending.push(enqueue(
+                    &mut renderer,
+                    &gpu,
+                    &descriptors,
+                    &mut cache,
+                    format,
+                    vec![quad(id, rect, rect, Color32::WHITE)],
+                    TexturesDelta::default(),
+                )?);
+            }
+            renderer.remove_texture(id);
+            assert!(renderer.textures.is_empty());
+            drop(renderer);
+            for ((mut submission, readback), expected) in pending
+                .into_iter()
+                .zip([[64u8, 128, 191, 255], [0, 255, 0, 255]])
+            {
+                submission.wait(10_000_000_000)?;
+                let mut pixels = [0; 16 * 16 * 4];
+                readback.read(0, &mut pixels)?;
+                assert!(
+                    pixels[..4]
+                        .iter()
+                        .zip(expected)
+                        .all(|(a, b)| a.abs_diff(b) <= 1),
+                    "external texture {format:?}: {:?}",
+                    &pixels[..4]
+                );
+            }
+        }
+    }
+    gpu.wait_idle()?;
+    drop(gpu);
+    ensure!(
+        instance.validation_errors().is_empty(),
+        "external UI texture validation: {:?}",
+        instance.validation_errors()
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan validation, Slang, and a supported GPU"]
 fn textures_clipping_blending_and_in_flight_retirement() -> Result<()> {
     std::env::set_current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
     let _ = zenith_core::log::initialize(zenith_core::log::LevelFilter::Info);

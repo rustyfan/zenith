@@ -895,6 +895,15 @@ impl WorldRenderer {
     ) -> Result<()> {
         let desc = builder.image_desc(output)?;
         let hdr_color = self.render_hdr(builder, camera, desc.extent.width, desc.extent.height)?;
+        self.post_process(builder, hdr_color, output)
+    }
+
+    pub fn post_process(
+        &mut self,
+        builder: &mut RenderGraphBuilder<'_>,
+        hdr_color: ImageId,
+        output: ImageId,
+    ) -> Result<()> {
         self.post_processing.render(
             builder,
             hdr_color,

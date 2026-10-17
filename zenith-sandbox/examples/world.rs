@@ -4,6 +4,9 @@ mod pbr_scene;
 #[path = "support/path_tracing_scene.rs"]
 mod path_tracing_scene;
 
+#[path = "support/analyze.rs"]
+mod analyze;
+
 #[cfg(test)]
 #[path = "support/world_tests.rs"]
 mod tests;
@@ -22,6 +25,7 @@ use zenith::core::input::InputActionMapper;
 use zenith::core::log;
 use zenith::core::math::Degree;
 use zenith::core::time::{Milliseconds, Timer};
+use zenith::renderer::analyze::SnapshotMetadata;
 use zenith::renderer::{DebugMode, RenderMode, SceneStatus, WorldRenderer};
 use zenith::rendergraph::RenderGraphBuilder;
 use zenith::rhi::{Descriptors, Gpu};
@@ -37,6 +41,7 @@ enum UiTab {
     Controls,
     GpuTimings,
     FrameTimings,
+    Analyze,
     #[cfg(feature = "cpu-profiling")]
     CpuProfiler,
 }
@@ -99,6 +104,7 @@ pub struct WorldApp {
     ui_tab: UiTab,
     gpu_timing: Option<GpuTimingGraph>,
     frame_timings: FrameTimings,
+    analyze: analyze::AnalyzeUi,
     #[cfg(feature = "cpu-profiling")]
     cpu_profiler: CpuProfiler,
     frame_time: f32,
@@ -128,6 +134,7 @@ impl WorldApp {
                     ui.selectable_value(&mut self.ui_tab, UiTab::Controls, "Controls");
                     ui.selectable_value(&mut self.ui_tab, UiTab::GpuTimings, "GPU timings");
                     ui.selectable_value(&mut self.ui_tab, UiTab::FrameTimings, "Frame timings");
+                    ui.selectable_value(&mut self.ui_tab, UiTab::Analyze, "Analyze");
                     #[cfg(feature = "cpu-profiling")]
                     ui.selectable_value(&mut self.ui_tab, UiTab::CpuProfiler, "CPU profiler");
                 });
@@ -235,6 +242,7 @@ impl WorldApp {
                         UiTab::FrameTimings => {
                             self.frame_timings.show(ui);
                         }
+                        UiTab::Analyze => self.analyze.show(ui),
                         #[cfg(feature = "cpu-profiling")]
                         UiTab::CpuProfiler => {
                             self.cpu_profiler.show(ui);
@@ -384,6 +392,7 @@ impl App for WorldApp {
             },
             gpu_timing: Some(GpuTimingGraph::default()),
             frame_timings: FrameTimings::default(),
+            analyze: analyze::AnalyzeUi::default(),
             #[cfg(feature = "cpu-profiling")]
             cpu_profiler: CpuProfiler::default(),
             frame_time: 1.0 / 60.0,
@@ -415,7 +424,19 @@ impl App for WorldApp {
                 ..
             } | WindowEvent::Focused(false)
         );
+        let keyboard_captured = self
+            .ui
+            .as_ref()
+            .is_some_and(|ui| !ui.is_detached() && ui.context().egui_wants_keyboard_input());
+        let shortcut = self.analyze.shortcut(event, keyboard_captured);
+        let divider = self.analyze.pointer_event(event, window, consumed);
+        if shortcut || divider {
+            return;
+        }
         if consumed && !release {
+            return;
+        }
+        if !self.analyze.camera_active() && !release {
             return;
         }
         self.input.on_window_event(event);
@@ -423,6 +444,9 @@ impl App for WorldApp {
     }
 
     fn on_device_event(&mut self, event: &DeviceEvent) {
+        if !self.analyze.camera_active() {
+            return;
+        }
         if self
             .ui
             .as_ref()
@@ -446,7 +470,8 @@ impl App for WorldApp {
         let keyboard_captured = self
             .ui
             .as_ref()
-            .is_some_and(|ui| !ui.is_detached() && ui.context().egui_wants_keyboard_input());
+            .is_some_and(|ui| !ui.is_detached() && ui.context().egui_wants_keyboard_input())
+            || !self.analyze.camera_active();
         let forward = if keyboard_captured {
             0.0
         } else {
@@ -468,7 +493,8 @@ impl App for WorldApp {
             forward,
             right,
             up,
-            std::iter::once(&mut self.cameras[self.scene as usize]),
+            std::iter::once(&mut self.cameras[self.scene as usize])
+                .filter(|_| self.analyze.camera_active()),
         );
         if keyboard_captured {
             return;
@@ -577,6 +603,8 @@ impl RenderableApp for WorldApp {
             return Ok(());
         }
         ui.on_detached_window_event(event);
+        self.analyze
+            .shortcut(event, ui.context().egui_wants_keyboard_input());
         if matches!(event, WindowEvent::CloseRequested) {
             self.panel.request_dock();
         }
@@ -768,13 +796,50 @@ impl RenderableApp for WorldApp {
                 self.model_to_frame = None;
             }
         }
+        let live = if self.ui.is_some() {
+            Some(self.analyze.prepare(builder, context.extent)?)
+        } else {
+            None
+        };
         let ui_frame = if self.ui.as_ref().is_some_and(Egui::is_detached) {
             None
         } else {
             self.ui_frame()?
         };
         let renderer = self.world_renderer.as_mut().unwrap();
-        renderer.render(builder, &self.cameras[self.scene as usize], context.output)?;
+        if let Some(live) = live {
+            let camera = &self.cameras[self.scene as usize];
+            let hdr = renderer.render_hdr(
+                builder,
+                camera,
+                context.extent.width,
+                context.extent.height,
+            )?;
+            renderer.post_process(builder, hdr, live)?;
+            let samples_per_pixel = if renderer.render_mode() == RenderMode::PathTracing {
+                let settings = renderer.path_tracing_settings();
+                renderer
+                    .path_tracing_spp()
+                    .saturating_add(settings.samples_per_frame)
+                    .min(settings.target_spp)
+            } else {
+                0
+            };
+            self.analyze.capture(
+                builder,
+                hdr,
+                live,
+                SnapshotMetadata {
+                    camera: camera.view_data(),
+                    render_mode: renderer.render_mode(),
+                    samples_per_pixel,
+                    exposure: renderer.post_processing_settings().exposure,
+                },
+            )?;
+            self.analyze.present(builder, context.output)?;
+        } else {
+            renderer.render(builder, &self.cameras[self.scene as usize], context.output)?;
+        }
         if let (Some(ui), Some(frame)) = (&mut self.ui, ui_frame) {
             ui.paint(builder, context.output, frame)?;
         }

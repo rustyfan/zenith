@@ -83,6 +83,40 @@ impl UiRenderer {
         })
     }
 
+    pub fn set_texture(
+        &mut self,
+        descriptors: &Arc<Descriptors>,
+        id: TextureId,
+        texture: &Arc<Texture>,
+    ) -> Result<()> {
+        ensure!(
+            matches!(id, TextureId::User(_)),
+            "external textures require a user texture ID"
+        );
+        ensure!(
+            texture.desc().usage.contains(vk::ImageUsageFlags::SAMPLED),
+            "external UI textures must be sampleable"
+        );
+        if self
+            .textures
+            .get(&id)
+            .is_some_and(|entry| Arc::ptr_eq(entry.binding.view().texture(), texture))
+        {
+            return Ok(());
+        }
+        let binding = descriptors.image(&texture.full_view()?, false)?;
+        let sampler =
+            descriptors.sampler(vk::Filter::LINEAR, vk::SamplerAddressMode::CLAMP_TO_EDGE)?;
+        self.textures.insert(id, UiTexture { binding, sampler });
+        Ok(())
+    }
+
+    pub fn remove_texture(&mut self, id: TextureId) {
+        if matches!(id, TextureId::User(_)) {
+            self.textures.remove(&id);
+        }
+    }
+
     pub fn paint(
         &mut self,
         builder: &mut RenderGraphBuilder<'_>,
