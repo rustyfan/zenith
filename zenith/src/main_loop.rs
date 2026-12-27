@@ -266,13 +266,9 @@ impl<A: RenderableApp> EngineLoop<A> {
             self.frame_count = 0;
         }
 
-        let engine = self.engine.as_mut().unwrap();
-        let app = &mut self.app;
-
-        engine.tick(delta_time);
         {
             profiling::scope!("App update");
-            app.tick(delta_time);
+            self.app.tick(delta_time);
         }
 
         self.frame_count += 1;

@@ -113,7 +113,6 @@ impl Engine {
             completed_timings: Vec::new(),
         })
     }
-    pub fn tick(&mut self, _delta_time: f32) {}
     pub fn render<A: RenderableApp>(&mut self, app: &mut A) -> anyhow::Result<bool> {
         self.render_with_update_time(app, Duration::ZERO)
     }

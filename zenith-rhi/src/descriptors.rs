@@ -327,9 +327,6 @@ impl Descriptors {
     pub fn available_images(&self) -> usize {
         self.images.free.lock().len()
     }
-    pub fn image_capacity(&self) -> u32 {
-        self.images.capacity
-    }
 
     pub fn image_array(
         self: &Arc<Self>,

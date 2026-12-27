@@ -266,11 +266,6 @@ impl CameraController {
         self.move_speed = move_speed;
     }
 
-    /// Determine how fast camera rotation changes.
-    pub fn set_mouse_sensitivity(&mut self, mouse_sensitivity: f32) {
-        self.mouse_sensitivity = mouse_sensitivity;
-    }
-
     /// Receive and process window events.
     #[profiling::function]
     pub fn on_window_event(&mut self, event: &WindowEvent, window: &Window) {

@@ -62,11 +62,6 @@ impl Radians {
     }
 
     #[inline]
-    pub fn to_degree(self) -> Degree {
-        self.into()
-    }
-
-    #[inline]
     pub fn clamp(&self, min: Radians, max: Radians) -> Radians {
         self.0.clamp(min.0, max.0).into()
     }

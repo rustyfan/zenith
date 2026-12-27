@@ -1,45 +1,12 @@
-﻿use winit::event::{ElementState, MouseButton, WindowEvent};
+﻿use hashbrown::{HashMap, HashSet};
+use smallvec::SmallVec;
+use winit::event::{ElementState, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use crate::collections::hashmap::HashMap;
-use crate::collections::hashset::HashSet;
-use crate::collections::SmallVec;
 
-/// Key state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyState {
-    /// KeyCode was just pressed this frame
-    JustPressed,
-    /// KeyCode is being held down
-    Held,
-    /// KeyCode was just released this frame
-    JustReleased,
-    /// KeyCode is not pressed
-    Released,
-}
-
-/// In duty of collecting input events from OS.
-/// User can query key input state for current frame.
 pub struct InputManager {
     keys_pressed: HashSet<KeyCode>,
     keys_just_pressed: HashSet<KeyCode>,
-    keys_just_released: HashSet<KeyCode>,
     prev_keys_pressed: HashSet<KeyCode>,
-
-    mouse_pressed: HashSet<MouseButton>,
-    mouse_just_pressed: HashSet<MouseButton>,
-    mouse_just_released: HashSet<MouseButton>,
-    prev_mouse_pressed: HashSet<MouseButton>,
-
-    modifiers: ModifiersState,
-}
-
-/// Modifier of this frame.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct ModifiersState {
-    pub shift: bool,
-    pub ctrl: bool,
-    pub alt: bool,
-    pub super_key: bool,
 }
 
 impl InputManager {
@@ -47,15 +14,7 @@ impl InputManager {
         Self {
             keys_pressed: HashSet::new(),
             keys_just_pressed: HashSet::new(),
-            keys_just_released: HashSet::new(),
             prev_keys_pressed: HashSet::new(),
-
-            mouse_pressed: HashSet::new(),
-            mouse_just_pressed: HashSet::new(),
-            mouse_just_released: HashSet::new(),
-            prev_mouse_pressed: HashSet::new(),
-
-            modifiers: ModifiersState::default(),
         }
     }
 
@@ -71,28 +30,7 @@ impl InputManager {
                     }
                 }
             }
-            WindowEvent::MouseInput { button, state, .. } => {
-                match state {
-                    ElementState::Pressed => {
-                        self.mouse_pressed.insert(*button);
-                    }
-                    ElementState::Released => {
-                        self.mouse_pressed.remove(button);
-                    }
-                }
-            }
-            WindowEvent::ModifiersChanged(modifiers) => {
-                self.modifiers = ModifiersState {
-                    shift: modifiers.state().shift_key(),
-                    ctrl: modifiers.state().control_key(),
-                    alt: modifiers.state().alt_key(),
-                    super_key: modifiers.state().super_key(),
-                };
-            }
-            WindowEvent::Focused(false) => {
-                // clear all input when window loses focus
-                self.clear();
-            }
+            WindowEvent::Focused(false) => self.clear(),
             _ => {}
         }
     }
@@ -100,49 +38,9 @@ impl InputManager {
     /// Update input states.
     pub fn tick(&mut self) {
         self.keys_just_pressed.clear();
-        self.keys_just_released.clear();
-        self.mouse_just_pressed.clear();
-        self.mouse_just_released.clear();
-
-        for key in &self.keys_pressed {
-            if !self.prev_keys_pressed.contains(key) {
-                self.keys_just_pressed.insert(*key);
-            }
-        }
-
-        for key in &self.prev_keys_pressed {
-            if !self.keys_pressed.contains(key) {
-                self.keys_just_released.insert(*key);
-            }
-        }
-
-        for button in &self.mouse_pressed {
-            if !self.prev_mouse_pressed.contains(button) {
-                self.mouse_just_pressed.insert(*button);
-            }
-        }
-
-        for button in &self.prev_mouse_pressed {
-            if !self.mouse_pressed.contains(button) {
-                self.mouse_just_released.insert(*button);
-            }
-        }
-
-        self.prev_keys_pressed = self.keys_pressed.clone();
-        self.prev_mouse_pressed = self.mouse_pressed.clone();
-    }
-
-    /// Query the state of a key.
-    pub fn key_state(&self, key: KeyCode) -> KeyState {
-        if self.keys_just_pressed.contains(&key) {
-            KeyState::JustPressed
-        } else if self.keys_pressed.contains(&key) {
-            KeyState::Held
-        } else if self.keys_just_released.contains(&key) {
-            KeyState::JustReleased
-        } else {
-            KeyState::Released
-        }
+        self.keys_just_pressed
+            .extend(self.keys_pressed.difference(&self.prev_keys_pressed).copied());
+        self.prev_keys_pressed.clone_from(&self.keys_pressed);
     }
 
     /// Return true if a key is pressed.
@@ -155,50 +53,9 @@ impl InputManager {
         self.keys_just_pressed.contains(&key)
     }
 
-    /// Return true if a key is just released (i.e. key turns from press to unpress in this frame)
-    pub fn is_key_just_released(&self, key: KeyCode) -> bool {
-        self.keys_just_released.contains(&key)
-    }
-
-    /// Return true if a key is held (i.e. key is pressed but NOT just pressed)
-    pub fn is_key_held(&self, key: KeyCode) -> bool {
-        self.keys_pressed.contains(&key) && !self.keys_just_pressed.contains(&key)
-    }
-
-    /// Return all pressed keys.
-    pub fn pressed_keys(&self) -> &HashSet<KeyCode> {
-        &self.keys_pressed
-    }
-
-    /// Return true if a mouse button is pressed.
-    pub fn is_mouse_pressed(&self, button: MouseButton) -> bool {
-        self.mouse_pressed.contains(&button)
-    }
-
-    /// Return true if a mouse button is just pressed. (i.e. mouse button turns from unpress to press in this frame)
-    pub fn is_mouse_just_pressed(&self, button: MouseButton) -> bool {
-        self.mouse_just_pressed.contains(&button)
-    }
-
-    /// Return true if a mouse button is just pressed. (i.e. mouse button turns from press to unpress in this frame)
-    pub fn is_mouse_just_released(&self, button: MouseButton) -> bool {
-        self.mouse_just_released.contains(&button)
-    }
-
-    /// Return the state of modifier key in this frame.
-    pub fn modifiers(&self) -> &ModifiersState {
-        &self.modifiers
-    }
-
-    /// Clear all inner states.
-    /// Useful to reset all input events.
     pub fn clear(&mut self) {
         self.keys_pressed.clear();
         self.keys_just_pressed.clear();
-        self.keys_just_released.clear();
-        self.mouse_pressed.clear();
-        self.mouse_just_pressed.clear();
-        self.mouse_just_released.clear();
     }
 }
 
@@ -282,15 +139,6 @@ impl InputActionMapper {
         }
     }
 
-    /// Return true if a specific action is pressed.
-    pub fn is_action_pressed(&self, action: &str) -> bool {
-        if let Some(keys) = self.action_mappings.get(action) {
-            keys.iter().any(|key| self.input.is_key_pressed(*key))
-        } else {
-            false
-        }
-    }
-
     /// Return true if a specific action is just pressed. (i.e. action turns from unpress to press in this frame)
     pub fn is_action_just_pressed(&self, action: &str) -> bool {
         if let Some(keys) = self.action_mappings.get(action) {
@@ -308,12 +156,8 @@ impl InputActionMapper {
             0.0
         }
     }
-
-    /// Get the inner input manager in order to query raw input events.
-    pub fn raw_input(&self) -> &InputManager {
-        &self.input
-    }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
