@@ -1,5 +1,7 @@
 # Project instructions
 
-Before planning or coding in this repository, read [the Zenith project skill](skills/SKILL.md) and every instruction file in `skills/` completely. Apply these project rules throughout the task.
+`skills/` is the source of truth for project conventions.
 
-Keep `skills/` as the source of truth for project conventions. Re-read its files when they change.
+- Read [SKILL.md](skills/SKILL.md) and its required files in full before planning, design, implementation, review, or debugging.
+- Consult optional guidance only when the task meets the criteria in `SKILL.md`.
+- If a loaded instruction file changes, reread it before continuing.

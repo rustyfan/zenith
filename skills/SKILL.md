@@ -1,14 +1,36 @@
 ---
 name: zenith-project
-description: Apply Zenith repository conventions when planning, implementing, reviewing, or debugging this project's Rust and Vulkan code.
+description: Use when planning solutions, designing architecture or algorithms, or working on Rust and Vulkan code in Zenith.
 ---
 
 # Zenith project conventions
 
-Read [1.principle.md](1.principle.md) completely before planning or coding. Read any additional instruction files in this folder completely as well, and apply them to the current task.
+## Required reading
+
+Read all three files in full before starting any task covered by this skill.
+
+1. [Principles](1.principle.md) for trade-offs between solutions.
+2. [Design](2.design.md) for architecture and algorithm design.
+3. [Coding](3.coding.md) for implementation conventions.
+
+## Task-specific guidance
+
+Skip both directories by default. Search `references/` only for domain knowledge the task requires and `workflow/` only for a procedure the task requires. Read and follow only matching files.
 
 For single-feature design or implementation, follow [feature-dev](workflow/feature-dev.md) through the requested stage.
 
-Keep solutions simple and direct while preserving robustness. Add code comments only where necessary to explain obscure code, such as mathematical formulas or magic numbers.
+When editing these instructions, link another skill only if a specific task depends on it. State when the link applies.
 
-These conventions guide how to perform the requested work; they do not expand its scope. Preserve explicit limits such as diagnosis without fixes.
+## Scope and communication
+
+### Task boundaries
+
+- For questions, reviews, or diagnoses, leave files unchanged unless the user requests edits.
+- Limit edits to the requested outcome and its verification. Skip unrelated refactoring and formatting.
+- Keep commits local unless the user explicitly requests a remote push for the current task.
+
+### Responses
+
+- Lead with the answer or result. Omit repeated context and routine steps.
+- Use precise technical terms and exact identifiers when referring to code.
+- Distinguish verified findings from hypotheses. Flag assumptions or missing checks that could change the conclusion.
