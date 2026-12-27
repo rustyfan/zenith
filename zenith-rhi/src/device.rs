@@ -92,6 +92,12 @@ fn configure_validation_layer() {
 
 impl Instance {
     pub fn new(extensions: &[&CStr], validation: bool) -> Result<Arc<Self>> {
+        // Concurrent Windows loader initialization can fail while enumerating extensions.
+        #[cfg(windows)]
+        let _init = {
+            static INIT: Mutex<()> = Mutex::new(());
+            INIT.lock()
+        };
         #[cfg(windows)]
         if validation {
             configure_validation_layer();
