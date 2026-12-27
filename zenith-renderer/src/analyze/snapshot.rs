@@ -4,6 +4,7 @@ use zenith_core::camera::ViewData;
 use zenith_rendergraph::{ImageId, RenderGraphBuilder};
 use zenith_rhi::{vk, Access, Texture};
 
+use super::SNAPSHOT_CAPACITY;
 use crate::RenderMode;
 
 pub struct SnapshotMetadata {
@@ -16,8 +17,8 @@ pub struct SnapshotMetadata {
 pub struct Snapshot {
     pub id: u64,
     pub metadata: SnapshotMetadata,
-    pub(crate) hdr: Arc<Texture>,
-    pub(crate) display: Arc<Texture>,
+    hdr: Arc<Texture>,
+    display: Arc<Texture>,
 }
 
 impl Snapshot {
@@ -38,10 +39,56 @@ impl Snapshot {
     }
 }
 
-pub(super) fn copy_image(
-    builder: &mut RenderGraphBuilder<'_>,
-    source: ImageId,
-) -> Result<Arc<Texture>> {
+#[derive(Default)]
+pub(super) struct Snapshots {
+    slots: [Option<Snapshot>; SNAPSHOT_CAPACITY],
+    captured: u64,
+}
+
+impl Snapshots {
+    pub fn get(&self, slot: usize) -> Option<&Snapshot> {
+        self.slots.get(slot)?.as_ref()
+    }
+
+    pub fn matches(&self, slots: [usize; 2], ids: [u64; 2]) -> bool {
+        slots
+            .into_iter()
+            .zip(ids)
+            .all(|(slot, id)| self.get(slot).is_some_and(|snapshot| snapshot.id == id))
+    }
+
+    pub fn capture(
+        &mut self,
+        builder: &mut RenderGraphBuilder<'_>,
+        hdr: ImageId,
+        display: ImageId,
+        metadata: SnapshotMetadata,
+    ) -> Result<usize> {
+        ensure!(
+            builder.image_desc(hdr)?.extent == builder.image_desc(display)?.extent,
+            "snapshot HDR and display images must have matching dimensions"
+        );
+        ensure!(
+            builder.image_desc(display)?.format == vk::Format::R8G8B8A8_UNORM,
+            "snapshot display images must contain sRGB-encoded RGBA8 UNORM pixels"
+        );
+        let hdr = copy_image(builder, hdr)?;
+        let display = copy_image(builder, display)?;
+        let slot = (self.captured % SNAPSHOT_CAPACITY as u64) as usize;
+        hdr.set_debug_name(&format!("Analyze/Snapshot{slot}/HDR"))?;
+        display.set_debug_name(&format!("Analyze/Snapshot{slot}/Display"))?;
+        self.captured += 1;
+        self.slots[slot] = Some(Snapshot {
+            id: self.captured,
+            metadata,
+            hdr,
+            display,
+        });
+        Ok(slot)
+    }
+}
+
+fn copy_image(builder: &mut RenderGraphBuilder<'_>, source: ImageId) -> Result<Arc<Texture>> {
     let mut desc = builder.image_desc(source)?;
     ensure!(
         desc.kind == vk::ImageType::TYPE_2D

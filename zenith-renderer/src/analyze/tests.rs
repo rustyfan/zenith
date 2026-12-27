@@ -1,7 +1,7 @@
 use super::*;
 use zenith_core::camera::Camera;
 use zenith_rendergraph::ResourceCache;
-use zenith_rhi::{Access, Instance, MemoryDomain};
+use zenith_rhi::{vk, Access, Instance, MemoryDomain, TextureDesc};
 
 fn capture(
     analyzer: &mut Analyzer,
@@ -41,6 +41,16 @@ fn capture(
     )?;
     graph.record()?.submit()?.wait(10_000_000_000)?;
     Ok(slot)
+}
+
+fn finish(analyzer: &mut Analyzer) -> Result<()> {
+    let start = std::time::Instant::now();
+    while analyzer.rmse_pending() {
+        analyzer.poll_rmse()?;
+        ensure!(start.elapsed().as_secs() < 10, "RMSE readback timed out");
+        std::thread::yield_now();
+    }
+    Ok(())
 }
 
 fn read_pixels(mut graph: RenderGraphBuilder<'_>, output: ImageId) -> Result<Vec<u8>> {
@@ -123,12 +133,12 @@ fn gpu_snapshots_comparison_and_rmse() -> Result<()> {
             1
         );
         analyzer.request_rmse(&gpu, &descriptors, 0, 1)?;
-        let start = std::time::Instant::now();
-        while analyzer.rmse_pending() {
-            analyzer.poll_rmse()?;
-            ensure!(start.elapsed().as_secs() < 10, "RMSE readback timed out");
-            std::thread::yield_now();
-        }
+        assert!(analyzer.request_rmse(&gpu, &descriptors, 1, 0).is_err());
+        finish(&mut analyzer)?;
+        assert_eq!(analyzer.rmse_result().unwrap().value, 0.5);
+        analyzer.request_rmse(&gpu, &descriptors, 0, 1)?;
+        assert!(!analyzer.rmse_pending());
+        assert!(analyzer.request_rmse(&gpu, &descriptors, 0, 2).is_err());
         assert_eq!(analyzer.rmse_result().unwrap().value, 0.5);
         for (format, right, split, expected) in
             [vk::Format::R8G8B8A8_UNORM, vk::Format::R8G8B8A8_SRGB]
@@ -193,9 +203,19 @@ fn gpu_snapshots_comparison_and_rmse() -> Result<()> {
                 );
             }
         }
+        capture(
+            &mut analyzer,
+            &gpu,
+            &descriptors,
+            &mut cache,
+            2.0,
+            8,
+            formats[0],
+        )?;
+        assert_eq!(analyzer.rmse_result().unwrap().value, 0.5);
         analyzer.request_rmse(&gpu, &descriptors, 1, 0)?;
         let first = Arc::downgrade(analyzer.snapshot(0).unwrap().display());
-        for slot in 2..=SNAPSHOT_CAPACITY {
+        for slot in 3..=SNAPSHOT_CAPACITY {
             assert_eq!(
                 capture(
                     &mut analyzer,
@@ -209,11 +229,20 @@ fn gpu_snapshots_comparison_and_rmse() -> Result<()> {
                 slot % SNAPSHOT_CAPACITY
             );
         }
-        assert_eq!(analyzer.snapshot(0).unwrap().id, 11);
+        assert_eq!(
+            analyzer.snapshot(0).unwrap().id,
+            SNAPSHOT_CAPACITY as u64 + 1
+        );
         analyzer.poll_rmse()?;
         assert!(!analyzer.rmse_pending());
         assert!(analyzer.rmse_result().is_none());
         assert!(first.upgrade().is_some());
+        analyzer.request_rmse(&gpu, &descriptors, 0, 1)?;
+        finish(&mut analyzer)?;
+        assert_eq!(
+            analyzer.rmse_result().unwrap().value,
+            SNAPSHOT_CAPACITY as f64 - 0.5
+        );
         cache.clear();
         assert!(first.upgrade().is_none());
         capture(
@@ -225,6 +254,7 @@ fn gpu_snapshots_comparison_and_rmse() -> Result<()> {
             16,
             formats[0],
         )?;
+        assert!(analyzer.rmse_result().is_none());
         assert!(!analyzer.comparison_available(ImageSource::Snapshot(0), ImageSource::Snapshot(1)));
         assert!(analyzer.request_rmse(&gpu, &descriptors, 0, 1).is_err());
     }

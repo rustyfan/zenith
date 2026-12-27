@@ -1,5 +1,6 @@
+use super::{Analyzer, ImageSource};
 use crate::helpers::{raster, viewport, COLOR_WRITE, FRAGMENT_READ};
-use anyhow::Result;
+use anyhow::{ensure, Context, Result};
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
 use zenith_rendergraph::{ImageId, RenderGraphBuilder};
@@ -18,13 +19,90 @@ struct Root {
     comparison: u32,
 }
 
-pub(super) struct Presenter {
+#[derive(Default)]
+pub(super) struct Display {
+    live: Option<Arc<Texture>>,
+    presenter: Option<Presenter>,
+}
+
+impl Analyzer {
+    pub fn image(&self, source: ImageSource) -> Option<&Arc<Texture>> {
+        match source {
+            ImageSource::Live => self.display.live.as_ref(),
+            ImageSource::Snapshot(slot) => Some(self.snapshot(slot)?.display()),
+        }
+    }
+
+    pub fn live_target(
+        &mut self,
+        builder: &mut RenderGraphBuilder<'_>,
+        width: u32,
+        height: u32,
+    ) -> Result<ImageId> {
+        let desc = TextureDesc::color(width, height, vk::Format::R8G8B8A8_UNORM);
+        if let Some(live) = &self.display.live {
+            if live.desc() == desc {
+                return builder.import_image(live.clone());
+            }
+        }
+        let target = builder.create_image(desc)?;
+        let texture = builder.export_image(target)?;
+        texture.set_debug_name("Analyze/Live")?;
+        self.display.live = Some(texture);
+        Ok(target)
+    }
+
+    pub fn comparison_available(&self, left: ImageSource, right: ImageSource) -> bool {
+        match (self.image(left), self.image(right)) {
+            (Some(left), Some(right)) => left.desc().extent == right.desc().extent,
+            _ => false,
+        }
+    }
+
+    pub fn present(
+        &mut self,
+        builder: &mut RenderGraphBuilder<'_>,
+        output: ImageId,
+        left: ImageSource,
+        right: Option<ImageSource>,
+        split: f32,
+    ) -> Result<()> {
+        ensure!(split.is_finite(), "comparison divider must be finite");
+        if let Some(right) = right {
+            ensure!(
+                self.comparison_available(left, right),
+                "comparison requires matching image dimensions"
+            );
+        }
+        let a = self
+            .image(left)
+            .context("analysis image is unavailable")?
+            .clone();
+        let b = self
+            .image(right.unwrap_or(left))
+            .context("analysis image is unavailable")?
+            .clone();
+        if self.display.presenter.is_none() {
+            self.display.presenter = Some(Presenter::new(builder.gpu())?);
+        }
+        self.display.presenter.as_mut().unwrap().render(
+            builder,
+            output,
+            a,
+            b,
+            right.is_some(),
+            split.clamp(0.0, 1.0),
+        )
+    }
+}
+
+struct Presenter {
     shaders: [Shader; 2],
     pipeline: Option<(vk::Format, Arc<RasterPipeline>)>,
 }
 
 impl Presenter {
-    pub fn new(gpu: &Arc<Gpu>) -> Result<Self> {
+    fn new(gpu: &Arc<Gpu>) -> Result<Self> {
         Ok(Self {
             shaders: gpu.compile_shaders([
                 (
@@ -42,7 +120,7 @@ impl Presenter {
         })
     }
 
-    pub fn render(
+    fn render(
         &mut self,
         builder: &mut RenderGraphBuilder<'_>,
         output: ImageId,
