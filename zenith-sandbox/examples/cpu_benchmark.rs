@@ -1,5 +1,5 @@
-// Run the shared scene's GPU tests only in the world example.
-#![cfg(not(test))]
+// The world example runs the shared scene tests when the UI is enabled.
+#![cfg(not(all(test, feature = "ui")))]
 
 #[path = "support/world_app.rs"]
 mod world_app;
