@@ -170,12 +170,17 @@ fn bxdf_gpu_matches_independent_cpu_reference() -> Result<()> {
             ShaderStage::Compute,
         )?;
         let pipeline = gpu.compute(&shader)?;
+        #[expect(
+            clippy::approx_constant,
+            reason = "Keep the original near-pi sample in the GPU reference cases"
+        )]
+        const NEAR_PI: f32 = 3.14;
         let mut cases = Vec::new();
         for model in [0.0, 1.0] {
             for beta in [0.15, 0.3, 0.7] {
                 for (ti, to, phi) in [
                     (0.0, 0.0, 0.0),
-                    (0.2, -0.4, 3.14),
+                    (0.2, -0.4, NEAR_PI),
                     (-1.2, 1.1, -0.7),
                     (1.5, -1.4, 0.9),
                 ] {

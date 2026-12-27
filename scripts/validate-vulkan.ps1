@@ -33,7 +33,7 @@ if ($Offline) { $offlineArgs = @('--offline') }
 
 function Invoke-CargoCheck([string]$Name, [string[]]$CargoArgs) {
     $log = Join-Path $logs "$Name.log"
-    & cargo @offlineArgs @CargoArgs *> $log
+    & cargo --locked @offlineArgs @CargoArgs *> $log
     if ($LASTEXITCODE -ne 0) { Get-Content $log -Tail 40; throw "$Name failed: $log" }
     Write-Host "PASS $Name"
 }
@@ -54,6 +54,11 @@ try {
         Invoke-CargoCheck 'release-graph' @('run', '-p', 'zenith-rendergraph', '--example', 'graph_smoke', '--release')
         return
     }
+    if ($WindowTests) {
+        Invoke-CargoCheck 'ui-window' @('test', '-p', 'zenith-ui', '--lib', '--', '--ignored', '--test-threads=1')
+    }
+    Invoke-CargoCheck 'cpu-profile-tests' @('test', '-p', 'zenith-core', '--features', 'cpu-profiling', '--test', 'cpu_profile')
+    Invoke-CargoCheck 'sandbox-without-ui' @('check', '-p', 'zenith-sandbox', '--all-targets', '--no-default-features', '--features', 'cpu-profiling,benchmark-allocations,extra-image-formats')
     Invoke-CargoCheck 'workspace-tests' @('test', '--workspace', '--all-targets')
     Invoke-CargoCheck 'shader-compiler-tests' @('test', '-p', 'zenith-rhi', '--lib', '--', '--ignored')
     Invoke-CargoCheck 'asset-runtime-tests' @('test', '-p', 'zenith-asset', '--no-default-features')
