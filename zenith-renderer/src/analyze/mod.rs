@@ -28,7 +28,7 @@ pub struct RmseResult {
 }
 
 enum Measurement {
-    Pending(readback::Readback),
+    Pending(Box<readback::Readback>),
     Ready(f64),
 }
 
@@ -84,7 +84,7 @@ impl Analyzer {
         self.comparison = Some(Comparison {
             slots: [baseline, candidate],
             ids: [a.id, b.id],
-            measurement: Measurement::Pending(readback),
+            measurement: Measurement::Pending(Box::new(readback)),
         });
         Ok(())
     }

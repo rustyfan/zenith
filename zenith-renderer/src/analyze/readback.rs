@@ -92,9 +92,9 @@ fn pixel_size(format: vk::Format) -> Result<usize> {
 
 fn decode(bytes: &[u8], format: vk::Format) -> Result<LinearRgb> {
     let stride = pixel_size(format)?;
-    ensure!(bytes.len() % stride == 0, "invalid HDR readback size");
-    Ok(bytes
-        .chunks_exact(stride)
+    let pixels = bytes.chunks_exact(stride);
+    ensure!(pixels.remainder().is_empty(), "invalid HDR readback size");
+    Ok(pixels
         .map(|pixel| {
             std::array::from_fn(|channel| {
                 if stride == 8 {
@@ -112,6 +112,13 @@ fn decode(bytes: &[u8], format: vk::Format) -> Result<LinearRgb> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readback_rejects_partial_pixels_and_display_formats() {
+        assert!(decode(&[0; 9], vk::Format::R16G16B16A16_SFLOAT).is_err());
+        assert!(decode(&[0; 15], vk::Format::R32G32B32A32_SFLOAT).is_err());
+        assert!(decode(&[0; 4], vk::Format::R8G8B8A8_SRGB).is_err());
+    }
 
     #[test]
     fn hdr_formats_decode_rgb_and_ignore_alpha() -> Result<()> {
