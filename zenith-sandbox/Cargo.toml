@@ -8,7 +8,7 @@ license = "MIT"
 [dependencies]
 anyhow.workspace = true
 
-zenith = { path = "../zenith", features = ["ui"] }
+zenith = { path = "../zenith" }
 
 [dev-dependencies]
 winit.workspace = true
@@ -16,6 +16,12 @@ glam.workspace = true
 profiling.workspace = true
 
 [features]
+default = ["ui"]
+ui = ["zenith/ui"]
 benchmark-allocations = []
 cpu-profiling = ["zenith/cpu-profiling"]
 extra-image-formats = ["zenith/extra-image-formats"]
+
+[[example]]
+name = "world"
+required-features = ["ui"]

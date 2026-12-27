@@ -32,7 +32,10 @@ impl Report {
         {
             self.latest = Some(frame.frame_index());
             self.samples += 1;
-            for stream in frame.unpacked().unwrap().thread_streams.values() {
+            let data = frame
+                .unpacked()
+                .unwrap_or_else(|_| panic!("failed to unpack captured frame"));
+            for stream in data.thread_streams.values() {
                 Self::visit(&stream.stream, 0, view.scope_collection(), &mut self.totals);
             }
         }

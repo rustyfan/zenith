@@ -17,10 +17,9 @@ use zenith::rendergraph::RenderGraphBuilder;
 use zenith::rhi::{Descriptors, Gpu};
 use zenith::{App, Args, RenderContext, RenderableApp};
 
-struct Benchmark {
-    scene: world_app::WorldApp,
+struct Benchmark<A> {
+    scene: A,
     warmup: u64,
-    frames: u64,
     samples: Vec<(u64, f64, f64)>,
     wall: Vec<(f64, u64, u64)>,
     previous_tick: Instant,
@@ -34,12 +33,11 @@ fn setting(name: &str, default: u64) -> u64 {
         .unwrap_or(default)
 }
 
-impl App for Benchmark {
+impl<A: App> App for Benchmark<A> {
     fn new(args: &Args) -> anyhow::Result<Self> {
         Ok(Self {
-            scene: world_app::WorldApp::new(args)?,
+            scene: A::new(args)?,
             warmup: setting("ZENITH_BENCH_WARMUP", 3000),
-            frames: 0,
             samples: Vec::with_capacity(20000),
             wall: Vec::with_capacity(20000),
             previous_tick: Instant::now(),
@@ -50,9 +48,10 @@ impl App for Benchmark {
 
     fn on_window_event(&mut self, event: &WindowEvent, window: &Window) {
         self.scene.on_window_event(event, window);
-    }
-
-    fn tick(&mut self, delta: f32) {
+        if !matches!(event, WindowEvent::RedrawRequested) {
+            return;
+        }
+        // The engine starts timing the application update after the redraw event.
         let now = Instant::now();
         #[cfg(feature = "benchmark-allocations")]
         let (allocations, bytes) = allocation_counter::take();
@@ -64,16 +63,18 @@ impl App for Benchmark {
             bytes,
         ));
         self.previous_tick = now;
-        self.frames += 1;
         #[cfg(feature = "cpu-profiling")]
-        if self.frames > self.warmup {
+        if self.wall.len() as u64 > self.warmup {
             self.scopes.capture();
         }
+    }
+
+    fn tick(&mut self, delta: f32) {
         self.scene.tick(delta);
     }
 }
 
-impl RenderableApp for Benchmark {
+impl<A: RenderableApp> RenderableApp for Benchmark<A> {
     fn prepare(
         &mut self,
         gpu: &Arc<Gpu>,
@@ -116,7 +117,7 @@ impl RenderableApp for Benchmark {
     }
 }
 
-impl Drop for Benchmark {
+impl<A> Drop for Benchmark<A> {
     fn drop(&mut self) {
         let path = std::env::var("ZENITH_BENCH_OUTPUT").expect("set ZENITH_BENCH_OUTPUT");
         let mut output = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
@@ -138,11 +139,17 @@ impl Drop for Benchmark {
     }
 }
 
-fn main() {
+fn main() -> anyhow::Result<()> {
     std::env::set_var(
         "ZENITH_TEST_FRAMES",
         (setting("ZENITH_BENCH_WARMUP", 3000) + setting("ZENITH_BENCH_FRAMES", 6000) + 3)
             .to_string(),
     );
-    zenith::launch::<Benchmark>().unwrap();
+    if std::env::var_os("ZENITH_TEST_GPU_TIMINGS").is_some() {
+        #[cfg(feature = "ui")]
+        return zenith::launch::<Benchmark<world_app::InteractiveWorld>>();
+        #[cfg(not(feature = "ui"))]
+        anyhow::bail!("the GPU timings panel requires the 'ui' feature");
+    }
+    zenith::launch::<Benchmark<world_app::WorldApp>>()
 }

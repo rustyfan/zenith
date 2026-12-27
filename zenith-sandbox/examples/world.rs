@@ -2,5 +2,5 @@
 mod world_app;
 
 fn main() {
-    zenith::launch::<world_app::WorldApp>().expect("Failed to launch zenith engine loop!");
+    zenith::launch::<world_app::InteractiveWorld>().expect("Failed to launch zenith engine loop!");
 }
