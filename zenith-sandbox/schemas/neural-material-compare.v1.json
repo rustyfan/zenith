@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Zenith neural material comparison v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "command", "run_id", "status"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "command": { "const": "neural_material.compare" },
+    "run_id": { "type": "string", "minLength": 1 },
+    "status": { "enum": ["ok", "error"] },
+    "result": { "$ref": "#/$defs/comparison" },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "enum": ["run_failed", "invalid_arguments", "missing_input", "unsupported_hardware"] },
+        "message": { "type": "string", "minLength": 1 }
+      }
+    }
+  },
+  "if": { "properties": { "status": { "const": "ok" } } },
+  "then": { "required": ["result"], "not": { "required": ["error"] } },
+  "else": { "required": ["error"], "not": { "required": ["result"] } },
+  "$defs": {
+    "comparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["baseline", "candidate", "device", "build", "controls", "limits_exclusive", "cases", "evidence"],
+      "properties": {
+        "baseline": { "const": "scalar-fp32" },
+        "candidate": { "enum": ["cooperative-vector", "cooperative-matrix", "cooperative-matrix2"] },
+        "evidence": { "const": "exploratory" },
+        "build": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["debug_assertions", "shader_debug"],
+          "properties": {
+            "debug_assertions": { "type": "boolean" },
+            "shader_debug": { "type": "boolean" }
+          }
+        },
+        "device": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "driver", "graphics_mode", "vulkan_validation"],
+          "properties": {
+            "name": { "type": "string" },
+            "driver": { "type": "string" },
+            "graphics_mode": { "enum": ["full", "capture"] },
+            "vulkan_validation": { "type": "boolean" }
+          }
+        },
+        "controls": {
+          "const": {
+            "uv": "texel_center",
+            "channels": ["r", "g", "b", "roughness"],
+            "timing": "gpu_inference_pass",
+            "delta": "candidate_minus_baseline",
+            "samples_per_backend_per_size": 1
+          }
+        },
+        "limits_exclusive": {
+          "const": { "cpu_rmse": 0.003, "max_cpu_error": 0.025, "reference_rmse": 0.035 }
+        },
+        "cases": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "allOf": [{ "items": { "$ref": "#/$defs/pair" } }],
+          "prefixItems": [
+            { "properties": { "width": { "const": 1 }, "height": { "const": 1 } } },
+            { "properties": { "width": { "const": 19 }, "height": { "const": 7 } } },
+            { "properties": { "width": { "const": 256 }, "height": { "const": 256 } } }
+          ]
+        }
+      }
+    },
+    "pair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height", "baseline", "candidate", "gpu_delta_ms"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "baseline": { "$ref": "#/$defs/measurement" },
+        "candidate": { "$ref": "#/$defs/measurement" },
+        "gpu_delta_ms": { "type": "number", "description": "Candidate minus baseline in milliseconds. Negative means less time in this trial." }
+      }
+    },
+    "measurement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gpu_ms", "cpu_rmse", "max_cpu_error", "reference_rmse"],
+      "properties": {
+        "gpu_ms": { "type": "number", "minimum": 0, "description": "GPU inference pass in milliseconds, excluding readback." },
+        "cpu_rmse": { "type": "number", "minimum": 0, "exclusiveMaximum": 0.003, "description": "RMSE against CPU inference over all texels and four channels." },
+        "max_cpu_error": { "type": "number", "minimum": 0, "exclusiveMaximum": 0.025, "description": "Largest absolute difference from CPU inference." },
+        "reference_rmse": { "type": "number", "minimum": 0, "exclusiveMaximum": 0.035, "description": "RMSE against the target procedural material over all texels and four channels." }
+      }
+    }
+  }
+}

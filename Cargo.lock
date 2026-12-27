@@ -4101,8 +4101,11 @@ name = "zenith-sandbox"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "clap",
  "glam",
  "profiling",
+ "serde",
+ "serde_json",
  "winit",
  "zenith",
 ]
