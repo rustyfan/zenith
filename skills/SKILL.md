@@ -1,6 +1,6 @@
 ---
 name: zenith-project
-description: Use when planning solutions, designing architecture or algorithms, or working on Rust and Vulkan code in Zenith.
+description: Use for feature planning, feasibility checks, architecture and algorithm design, or Rust and Vulkan development, review, and debugging in Zenith.
 ---
 
 # Zenith project conventions
@@ -17,7 +17,7 @@ Read all three files in full before starting any task covered by this skill.
 
 Skip both directories by default. Search `references/` only for domain knowledge the task requires and `workflow/` only for a procedure the task requires. Read and follow only matching files.
 
-For single-feature design or implementation, follow [feature-dev](workflow/feature-dev.md) through the requested stage.
+For single-feature design, feasibility checks, proposal review, implementation, or testing, follow [feature-dev](workflow/feature-dev.md) through the requested stage.
 
 When editing these instructions, link another skill only if a specific task depends on it. State when the link applies.
 
