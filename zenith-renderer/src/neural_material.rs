@@ -71,14 +71,17 @@ pub struct NeuralMaterialRenderer {
     half_weights: Option<Arc<Memory>>,
     packed: Vec<Arc<Memory>>,
     kernels: Vec<(NeuralBackend, Arc<ComputePipeline>)>,
-    vertex: Shader,
-    fragment: Shader,
     pipeline: Option<(vk::Format, Arc<RasterPipeline>)>,
     pub settings: NeuralMaterialSettings,
 }
 
 impl NeuralMaterialRenderer {
     pub fn new(gpu: &Arc<Gpu>) -> Result<Self> {
+        Self::with_candidate(gpu, None)
+    }
+
+    pub fn with_candidate(gpu: &Arc<Gpu>, candidate: Option<NeuralBackend>) -> Result<Self> {
+        let selected = |backend| candidate.is_none_or(|id| id == backend);
         let weights = model::decode(include_bytes!("../../content/neural_material.bin"))?;
         let caps = gpu.enabled_cooperative_capabilities();
         let half: Vec<u16> = weights
@@ -100,7 +103,9 @@ impl NeuralMaterialRenderer {
         commands.submit()?.wait(10_000_000_000)?;
         let mut packed = Vec::new();
         let mut variants = vec![(NeuralBackend::Scalar, vec![])];
-        if caps.vector_f16(vk::ShaderStageFlags::COMPUTE, 32) {
+        if selected(NeuralBackend::CooperativeVector)
+            && caps.vector_f16(vk::ShaderStageFlags::COMPUTE, 32)
+        {
             for &(inputs, outputs, matrix, _) in &model::LAYERS {
                 packed.push(gpu.cooperative_vector_weights(
                     &half[matrix..matrix + inputs * outputs],
@@ -113,16 +118,20 @@ impl NeuralMaterialRenderer {
                 vec!["spvCooperativeVectorNV"],
             ));
         }
-        if caps.matrix_f16(16, 16, 16) && caps.max_shared_memory >= MATRIX_SHARED_BYTES {
+        if selected(NeuralBackend::CooperativeMatrix)
+            && caps.matrix_f16(16, 16, 16)
+            && caps.max_shared_memory >= MATRIX_SHARED_BYTES
+        {
             variants.push((
                 NeuralBackend::CooperativeMatrix,
                 vec!["spvCooperativeMatrixKHR"],
             ));
         }
-        if caps.max_shared_memory.saturating_sub(
-            caps.matrix2_properties
-                .cooperative_matrix_workgroup_scope_reserved_shared_memory,
-        ) >= MATRIX_SHARED_BYTES
+        if selected(NeuralBackend::CooperativeMatrix2)
+            && caps.max_shared_memory.saturating_sub(
+                caps.matrix2_properties
+                    .cooperative_matrix_workgroup_scope_reserved_shared_memory,
+            ) >= MATRIX_SHARED_BYTES
             && [(16, 32, 16), (16, 32, 32), (16, 16, 32)]
                 .iter()
                 .all(|&(m, n, k)| caps.matrix2_f16(m, n, k, 32))
@@ -152,7 +161,17 @@ impl NeuralMaterialRenderer {
             )?;
             kernels.push((backend, gpu.compute(&shader)?));
         }
-        let backend = if kernels
+        let backend = if let Some(candidate) = candidate {
+            if !kernels.iter().any(|(id, _)| *id == candidate) {
+                anyhow::bail!(UnsupportedHardware(format!(
+                    "{} is unavailable on {} in {:?} mode",
+                    candidate.label(),
+                    gpu.info.name,
+                    gpu.graphics_mode()
+                )));
+            }
+            candidate
+        } else if kernels
             .iter()
             .any(|(b, _)| *b == NeuralBackend::CooperativeVector)
         {
@@ -160,26 +179,12 @@ impl NeuralMaterialRenderer {
         } else {
             kernels.last().unwrap().0
         };
-        let [vertex, fragment] = gpu.compile_shaders([
-            (
-                "content/shaders/screen_quad.slang",
-                "vsmain",
-                ShaderStage::Vertex,
-            ),
-            (
-                "content/shaders/neural_material.slang",
-                "main",
-                ShaderStage::Fragment,
-            ),
-        ])?;
         Ok(Self {
             weights,
             canonical,
             half_weights,
             packed,
             kernels,
-            vertex,
-            fragment,
             pipeline: None,
             settings: NeuralMaterialSettings {
                 backend,
@@ -305,12 +310,24 @@ impl NeuralMaterialRenderer {
             .as_ref()
             .is_none_or(|(format, _)| *format != desc.format)
         {
+            let [vertex, fragment] = builder.gpu().compile_shaders([
+                (
+                    "content/shaders/screen_quad.slang",
+                    "vsmain",
+                    ShaderStage::Vertex,
+                ),
+                (
+                    "content/shaders/neural_material.slang",
+                    "main",
+                    ShaderStage::Fragment,
+                ),
+            ])?;
             self.pipeline = Some((
                 desc.format,
                 raster(
                     builder.gpu(),
-                    &self.vertex,
-                    &self.fragment,
+                    &vertex,
+                    &fragment,
                     &[desc.format],
                     vk::Format::UNDEFINED,
                 )?,
