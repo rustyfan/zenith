@@ -1,0 +1,63 @@
+# Choosing Zenith test examples
+
+Start with the behavior that changed. Select the smallest check that can reveal a regression. Expand to other examples only when they exercise a different affected path.
+
+## Neural material checklist
+
+Use [`neural_material`](cli.md) for feature checks. Select the rows that apply.
+
+- [ ] **Help, arguments or metric calculations** — Run the CPU tests below. For help changes, check `-h`, `--help`, `help compare` and `help validate` without a GPU. Check both feature configurations if the instructions depend on the viewer.
+- [ ] **JSON, exit codes or backend selection** — Run the CLI checks below. They cover invalid arguments, missing inputs, unsupported hardware, runtime failure and three candidates. A hardware skip leaves that candidate unverified.
+- [ ] **Inference shader or weights** — Run `compare` with the affected candidate. Check all three sizes against CPU inference and the procedural target. Run `validate` when changing the shared model, scalar baseline or capture path.
+- [ ] **Viewer or display shader** — Open the viewer. Switch backends and inspect the error view. Run `validate` for changes shared with BMP capture.
+- [ ] **Headless device lifetime** — Run `cargo test --locked -p zenith --test headless -- --ignored` for initialization, cleanup or retry changes. This requires Vulkan validation.
+
+### CPU tests
+
+```powershell
+cargo test --locked -p zenith-sandbox --no-default-features --example neural_material
+```
+
+### CLI checks with Vulkan
+
+Run from the workspace root with Slang, a compatible adapter and full graphics mode. PowerShell 7.4 or later also checks the [JSON schema](../zenith-sandbox/schemas/neural-material-compare.v1.json).
+
+```powershell
+cargo build --locked -p zenith-sandbox --no-default-features --example neural_material
+if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+$logs = New-Item -ItemType Directory -Force -Path target/validation/neural
+& ./zenith-sandbox/tests/neural_material.ps1 -Logs $logs.FullName
+```
+
+## When to run another example
+
+Run `cargo run -q -p <PACKAGE> --example <NAME>` and append any arguments after `--`. For example, `cargo run -q -p zenith-rhi --example capabilities` lists adapters. The sandbox binary uses `cargo run -p zenith-sandbox` without `--example`. Some standalone examples start work immediately and ignore `--help`.
+
+| Changed behavior | Package and entry point | What to check |
+| --- | --- | --- |
+| Adapter enumeration | `zenith-rhi` · `capabilities` | Device and feature reporting |
+| Vulkan commands and resources | `zenith-rhi` · `minimal_smoke` | GPU API contracts and resource lifetime |
+| Swapchain | `zenith-rhi` · `minimal_window` | Present and resize |
+| Render graph | `zenith-rendergraph` · `graph_smoke` | Dependencies, barriers and readback |
+| Asset packaging | `zenith-asset` · `assets` | Run `cook <source> <cache> <paths...>` then `inspect <cache> <paths...>` with source-relative paths |
+| Engine window loop | `zenith-sandbox` (binary) | Clear, present and exit |
+| Basic drawing | `zenith-sandbox` · `triangle` | Raster pipeline and draw submission |
+| Scene and interactive rendering | `zenith-sandbox` · `world` | Scene loading, interaction and resize with `ui` enabled |
+| Material response | `zenith-sandbox` · `bxdf_lab` | Open the lab or pass `validate` for captures. Add `einar` for the Einar scene |
+| PBR preview | `zenith-sandbox` · `pbr_preview` | Sphere captures by default. Optional arguments are `cerberus`, `closeup`, `furnace` and `benchmark` |
+| Path tracing | `zenith-sandbox` · `path_tracing` | Reference scenes and image errors |
+| CPU measurements | `zenith-sandbox` · `cpu_benchmark` | Set `ZENITH_BENCH_OUTPUT` to a CSV path or use [benchmark-cpu.ps1](../scripts/benchmark-cpu.ps1) |
+
+## Full regression
+
+Use [validate-vulkan.ps1](../scripts/validate-vulkan.ps1) for broad changes to shared rendering infrastructure or release checks.
+
+```powershell
+pwsh -File scripts/validate-vulkan.ps1 -WindowTests
+```
+
+Omit `-WindowTests` to skip native UI and window runs. Use `-GraphOnly` for just the debug and release graph checks. `-Offline` uses Cargo's local cache. Supply `-SlangDir` and `-ValidationDir` to override the Slang SDK root and Vulkan validation layer directory.
+
+The full window suite reports 38 steps on hardware supporting all candidates. It launches eight distinct Cargo examples and the sandbox binary. Builds, test groups, error cases, repeated profiles and resize runs account for the other steps. A Cargo test harness for an example runs its tests, while `cargo run --example` exercises its entry point.
+
+Disabling `ui` removes `zenith-ui` and egui. The [engine](../zenith/Cargo.toml) still depends on `winit` and `zenith-asset`, so they contribute to build time. A CLI text change can be checked without opening windows or loading scenes.
