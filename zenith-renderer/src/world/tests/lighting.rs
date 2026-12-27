@@ -116,7 +116,7 @@ fn normal_mapping_is_invariant_to_uv_scale_and_instance_transform() -> Result<()
                             transform: model.to_cols_array(),
                         }],
                     });
-                    let index = renderer.scenes.len();
+                    let index = renderer.resources.scenes.len();
                     renderer.add_scene(&gpu, &descriptors, &scene)?;
                     let pixels = frame(&mut renderer, &gpu, &descriptors, &mut cache)?;
                     renderer.set_scene_visible(index, false)?;
@@ -205,10 +205,10 @@ fn directional_and_skylight_follow_material_parameters() -> Result<()> {
             diffuse[0] > 60 && diffuse[0] > diffuse[1] + 20,
             "{diffuse:?}"
         );
-        renderer.scenes[0].meshes[0].metallic = 1.0;
+        renderer.resources.scenes[0].meshes[0].metallic = 1.0;
         let metal_rough = center(&frame(&mut renderer, &gpu, &descriptors, &mut cache)?);
         assert!(metal_rough[0] < diffuse[0], "{metal_rough:?}, {diffuse:?}");
-        renderer.scenes[0].meshes[0].roughness = 0.15;
+        renderer.resources.scenes[0].meshes[0].roughness = 0.15;
         let metal_smooth = center(&frame(&mut renderer, &gpu, &descriptors, &mut cache)?);
         assert!(
             metal_smooth[0] > metal_rough[0] + 40,
@@ -221,7 +221,7 @@ fn directional_and_skylight_follow_material_parameters() -> Result<()> {
         assert_eq!(&blue_light[..2], &[0, 0]);
         assert!(blue_light[2] > 0);
         settings.directional.direction_to_light = Vec3::X;
-        renderer.scenes[0].meshes[0].roughness = 0.0;
+        renderer.resources.scenes[0].meshes[0].roughness = 0.0;
         renderer.set_lighting(settings)?;
         frame(&mut renderer, &gpu, &descriptors, &mut cache)?;
 
@@ -240,10 +240,10 @@ fn directional_and_skylight_follow_material_parameters() -> Result<()> {
         let metal_ibl_smooth = center(&frame(&mut renderer, &gpu, &descriptors, &mut cache)?);
         assert!(metal_ibl_smooth[0] > 80, "{metal_ibl_smooth:?}");
         assert!(metal_ibl_smooth[0] > metal_ibl_smooth[1] + 30);
-        renderer.scenes[0].meshes[0].roughness = 1.0;
+        renderer.resources.scenes[0].meshes[0].roughness = 1.0;
         let metal_ibl_rough = center(&frame(&mut renderer, &gpu, &descriptors, &mut cache)?);
         assert!(metal_ibl_rough[0] < metal_ibl_smooth[0] - 20);
-        renderer.scenes[0].meshes[0].metallic = 0.0;
+        renderer.resources.scenes[0].meshes[0].metallic = 0.0;
         let dielectric_ibl = center(&frame(&mut renderer, &gpu, &descriptors, &mut cache)?);
         assert!(dielectric_ibl[0] > metal_ibl_rough[0]);
         for red in [0, 128, 255] {
@@ -255,19 +255,19 @@ fn directional_and_skylight_follow_material_parameters() -> Result<()> {
                 format: TextureFormat::Rgba8Unorm,
                 pixels: vec![red, 255, 255, 255],
             });
-            let mut upload = renderer.assets.begin()?;
-            let binding = renderer.assets.texture(&mut upload, &texture)?;
-            let mut ticket = renderer.assets.submit(upload)?;
+            let mut upload = renderer.resources.assets.begin()?;
+            let binding = renderer.resources.assets.texture(&mut upload, &texture)?;
+            let mut ticket = renderer.resources.assets.submit(upload)?;
             ticket.wait()?;
-            renderer.assets.recycle(ticket);
-            renderer.scenes[0].meshes[0].textures[1] = Some(binding);
+            renderer.resources.assets.recycle(ticket);
+            renderer.resources.scenes[0].meshes[0].textures[1] = Some(binding);
             let textured = center(&frame(&mut renderer, &gpu, &descriptors, &mut cache)?);
             assert_eq!(
                 textured, dielectric_ibl,
                 "metallic/roughness red channel {red} must not change lighting"
             );
         }
-        renderer.scenes[0].meshes[0].textures[1] = None;
+        renderer.resources.scenes[0].meshes[0].textures[1] = None;
         let unorm = frame(&mut renderer, &gpu, &descriptors, &mut cache)?;
         let srgb = frame_format(
             &mut renderer,
@@ -344,8 +344,8 @@ fn white_furnace_debug_view_and_compensation_toggle() -> Result<()> {
         let mut renderer = WorldRenderer::new(&gpu, &descriptors, 64, 64)?;
         renderer.add_scene(&gpu, &descriptors, &scene)?;
         renderer.set_skybox(&gpu, &descriptors, &sky)?;
-        renderer.scenes[0].meshes[0].metallic = 1.0;
-        renderer.scenes[0].meshes[0].roughness = 1.0;
+        renderer.resources.scenes[0].meshes[0].metallic = 1.0;
+        renderer.resources.scenes[0].meshes[0].roughness = 1.0;
         let mut cache = ResourceCache::default();
         let mut lighting = renderer.lighting_settings();
         assert!(lighting.multiple_scattering);
@@ -374,9 +374,9 @@ fn white_furnace_debug_view_and_compensation_toggle() -> Result<()> {
         renderer.set_post_processing(PostProcessingSettings { exposure: 0.0 })?;
         for format in [vk::Format::R8G8B8A8_UNORM, vk::Format::R8G8B8A8_SRGB] {
             for metallic in [0.0, 0.5, 1.0] {
-                renderer.scenes[0].meshes[0].metallic = metallic;
+                renderer.resources.scenes[0].meshes[0].metallic = metallic;
                 for roughness in [0.0, 0.5, 1.0] {
-                    renderer.scenes[0].meshes[0].roughness = roughness;
+                    renderer.resources.scenes[0].meshes[0].roughness = roughness;
                     lighting.multiple_scattering = true;
                     lighting.directional.intensity = 100.0;
                     lighting.sky_intensity = 0.0;

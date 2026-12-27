@@ -213,7 +213,7 @@ fn ambient_occlusion_follows_radius_toggles_and_streamed_geometry() -> Result<()
         for (direct, sky, metallic) in [(0.0, 1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 1.0)] {
             settings.directional.intensity = direct;
             settings.sky_intensity = sky;
-            renderer.scenes[0].meshes[0].metallic = metallic;
+            renderer.resources.scenes[0].meshes[0].metallic = metallic;
             for shadows in [false, true] {
                 settings.shadows.enabled = shadows;
                 settings.ambient_occlusion.enabled = false;
@@ -249,25 +249,32 @@ fn ambient_occlusion_follows_radius_toggles_and_streamed_geometry() -> Result<()
         renderer.set_scene_visible(1, false)?;
         assert_eq!(frame(&mut renderer, &gpu, &descriptors, &mut cache)?, white);
         renderer.set_scene_visible(1, true)?;
-        renderer.scenes[1].meshes[0].model = Mat4::from_translation(Vec3::X * 8.0).to_cols_array();
+        renderer.resources.scenes[1].meshes[0].model =
+            Mat4::from_translation(Vec3::X * 8.0).to_cols_array();
         assert_eq!(
             center(&frame(&mut renderer, &gpu, &descriptors, &mut cache)?),
             [255; 3]
         );
-        renderer.scenes[1].meshes[0].model = Mat4::IDENTITY.to_cols_array();
+        renderer.resources.scenes[1].meshes[0].model = Mat4::IDENTITY.to_cols_array();
         assert_eq!(
             frame(&mut renderer, &gpu, &descriptors, &mut cache)?,
             occluded
         );
 
-        let old_blas = Arc::downgrade(renderer.scenes[1].meshes[0].geometry.blas.as_ref().unwrap());
+        let old_blas = Arc::downgrade(
+            renderer.resources.scenes[1].meshes[0]
+                .geometry
+                .blas
+                .as_ref()
+                .unwrap(),
+        );
         for revision_data in [1, 0] {
             source.insert("test.occluder", vec![revision_data])?;
             assets.reload(&occluder)?;
             occluder.wait()?;
             let revision = occluder.revision().unwrap();
             let start = Instant::now();
-            while renderer.scenes[1].revision != Some(revision) {
+            while renderer.resources.scenes[1].revision != Some(revision) {
                 anyhow::ensure!(
                     start.elapsed() < Duration::from_secs(10),
                     "occluder reload timed out"

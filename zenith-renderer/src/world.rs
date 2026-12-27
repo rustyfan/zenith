@@ -1,7 +1,12 @@
+mod resources;
+
+use resources::Resources;
+pub use resources::SceneStatus;
+
 use crate::{
     ambient_occlusion::AmbientOcclusionRenderer,
     defer_shading::SceneTextures,
-    gpu_assets::{AssetUploadStats, Geometry, GpuAssets, UploadTicket},
+    gpu_assets::Geometry,
     hair::{HairRenderer, HairSettings},
     helpers::*,
     ibl::ImageBasedLightingRenderer,
@@ -15,12 +20,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
-use glam::Mat4;
 use std::sync::Arc;
-use zenith_asset::{
-    mesh::Scene, texture::Texture as CpuTexture, Asset, AssetError, AssetServer, ErrorKind, Handle,
-    LoadState, Revision,
-};
 use zenith_core::camera::{Camera, ViewData};
 use zenith_rendergraph::{ImageId, RenderGraphBuilder};
 use zenith_rhi::*;
@@ -38,6 +38,8 @@ bitflags::bitflags! {
     }
 }
 
+const MATERIAL_TEXTURES: usize = 6;
+
 pub(crate) struct GpuMesh {
     pub(crate) geometry: Arc<Geometry>,
     pub(crate) model: [f32; 16],
@@ -49,107 +51,7 @@ pub(crate) struct GpuMesh {
     shading_model: zenith_asset::material::ShadingModel,
     clearcoat: zenith_asset::material::ClearCoat,
     pub(crate) hair: Option<zenith_asset::material::Hair>,
-    textures: [Option<Arc<ImageBinding>>; 6],
-}
-struct SceneEntry {
-    handle: Handle<Scene>,
-    revision: Option<Revision>,
-    meshes: Vec<GpuMesh>,
-    stream: StreamState,
-    visible: bool,
-}
-struct SkyboxEntry {
-    handle: Handle<CpuTexture>,
-    revision: Option<Revision>,
-    stream: StreamState,
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SceneStatus {
-    Waiting,
-    Uploading,
-    Ready { revision: Revision },
-    Failed { message: String },
-}
-#[derive(Default)]
-struct StreamState {
-    failure: Option<(Option<Revision>, String)>,
-    restoring: bool,
-}
-impl StreamState {
-    fn fail<T: Asset>(&mut self, handle: &Handle<T>, error: impl std::fmt::Display) {
-        let revision = handle.revision();
-        if self
-            .failure
-            .as_ref()
-            .is_none_or(|(failed, _)| *failed != revision)
-        {
-            let message = error.to_string();
-            zenith_core::log::error!("Asset {:?}: {message}", handle.address());
-            self.failure = Some((revision, message));
-        }
-    }
-    fn needs_update<T: Asset>(&mut self, handle: &Handle<T>, current: Option<Revision>) -> bool {
-        if matches!(
-            handle.state(),
-            LoadState::Loading | LoadState::Reloading { .. }
-        ) {
-            self.failure = None;
-            return false;
-        }
-        if let Some(error) = handle.last_error() {
-            self.fail(handle, error);
-            return false;
-        }
-        if self
-            .failure
-            .as_ref()
-            .is_some_and(|(revision, _)| *revision == handle.revision())
-        {
-            return false;
-        }
-        self.failure = None;
-        current.is_none() || current != handle.revision()
-    }
-    fn restore<T: zenith_asset::CookedAsset>(
-        &mut self,
-        server: Option<&AssetServer>,
-        handle: &Handle<T>,
-    ) {
-        let result = if self.restoring {
-            Err(anyhow::anyhow!(
-                "required CPU data remains unavailable after restoration"
-            ))
-        } else {
-            restore(server, handle)
-        };
-        match result {
-            Ok(()) => self.restoring = true,
-            Err(error) => self.fail(handle, error),
-        }
-    }
-}
-fn restore<T: zenith_asset::CookedAsset>(
-    server: Option<&AssetServer>,
-    handle: &Handle<T>,
-) -> Result<()> {
-    server.context("CPU data is unavailable; bind its AssetServer with with_asset_server or reload it explicitly")?.reload(handle)?;
-    Ok(())
-}
-enum Prepared {
-    Scene {
-        index: usize,
-        revision: Revision,
-        meshes: Vec<GpuMesh>,
-    },
-    Skybox {
-        handle: Handle<CpuTexture>,
-        revision: Revision,
-        binding: Arc<ImageBinding>,
-    },
-}
-struct Pending {
-    ticket: UploadTicket,
-    value: Prepared,
+    textures: [Option<Arc<ImageBinding>>; MATERIAL_TEXTURES],
 }
 
 #[repr(C)]
@@ -205,11 +107,7 @@ pub struct WorldRenderer {
     gpu: Arc<Gpu>,
     pipeline: Option<Arc<RasterPipeline>>,
     geometry_job: Option<std::thread::JoinHandle<Result<Arc<RasterPipeline>>>>,
-    scenes: Vec<SceneEntry>,
-    skybox: Option<SkyboxEntry>,
-    assets: GpuAssets,
-    server: Option<AssetServer>,
-    pending: Option<Pending>,
+    resources: Resources,
     sampler: Arc<Sampler>,
     debug_mode: DebugMode,
     lighting: DirectLightingRenderer,
@@ -292,11 +190,7 @@ impl WorldRenderer {
             hair_renderer: None,
             hair_settings: HairSettings::default(),
             geometry_job: None,
-            scenes: Vec::new(),
-            skybox: None,
-            assets: GpuAssets::new(gpu, descriptors),
-            server: None,
-            pending: None,
+            resources: Resources::new(gpu, descriptors),
             sampler,
             debug_mode: DebugMode::empty(),
             lighting_settings: LightingSettings::default(),
@@ -363,44 +257,6 @@ impl WorldRenderer {
         );
         Ok(true)
     }
-    pub fn with_asset_server(mut self, server: &AssetServer) -> Self {
-        self.server = Some(server.clone());
-        self
-    }
-    pub fn set_staging_cache_budget(&mut self, bytes: u64) {
-        self.assets.set_staging_cache_budget(bytes);
-    }
-    pub fn scene_status(&self, index: usize) -> Option<SceneStatus> {
-        let entry = self.scenes.get(index)?;
-        if self.pending.as_ref().is_some_and(|pending| matches!(pending.value, Prepared::Scene { index: pending_index, .. } if index == pending_index)) {
-            return Some(SceneStatus::Uploading);
-        }
-        if let Some((_, message)) = &entry.stream.failure {
-            return Some(SceneStatus::Failed {
-                message: message.clone(),
-            });
-        }
-        if let Some(error) = entry.handle.last_error() {
-            return Some(SceneStatus::Failed {
-                message: error.to_string(),
-            });
-        }
-        Some(match entry.revision {
-            Some(revision)
-                if Some(revision) == entry.handle.revision()
-                    && !matches!(entry.handle.state(), LoadState::Reloading { .. }) =>
-            {
-                SceneStatus::Ready { revision }
-            }
-            _ => SceneStatus::Waiting,
-        })
-    }
-    pub fn retry_scene(&mut self, index: usize) -> Result<()> {
-        let entry = self.scenes.get_mut(index).context("invalid scene index")?;
-        restore(self.server.as_ref(), &entry.handle)?;
-        entry.stream = StreamState::default();
-        Ok(())
-    }
     pub fn set_debug_mode(&mut self, debug_mode: DebugMode) {
         self.debug_mode = debug_mode;
     }
@@ -464,338 +320,20 @@ impl WorldRenderer {
         self.post_processing_settings = settings.validated()?;
         Ok(())
     }
-    pub fn upload_stats(&self) -> AssetUploadStats {
-        self.assets.stats()
-    }
 
-    pub fn queue_scene(&mut self, scene: &Handle<Scene>) -> usize {
-        let index = self.scenes.len();
-        self.scenes.push(SceneEntry {
-            handle: scene.clone(),
-            revision: None,
-            meshes: Vec::new(),
-            stream: StreamState::default(),
-            visible: true,
-        });
-        index
-    }
-
-    pub fn set_scene_visible(&mut self, index: usize, visible: bool) -> Result<()> {
-        self.scenes
-            .get_mut(index)
-            .context("invalid scene index")?
-            .visible = visible;
-        Ok(())
-    }
-
-    pub fn queue_skybox(&mut self, texture: &Handle<CpuTexture>) {
-        self.skybox = Some(SkyboxEntry {
-            handle: texture.clone(),
-            revision: None,
-            stream: StreamState::default(),
-        });
-    }
-
-    pub fn add_scene(
-        &mut self,
-        gpu: &Arc<Gpu>,
-        descriptors: &Arc<Descriptors>,
-        scene: &Handle<Scene>,
-    ) -> Result<()> {
-        self.assets.check_device(gpu, descriptors)?;
-        self.complete_pending(true)?;
-        if !matches!(scene.state(), LoadState::CpuReleased { .. }) {
-            scene.wait()?;
-        }
-        let index = self.queue_scene(scene);
-        let prepared = (|| {
-            self.geometry_ready(true)?;
-            if let Some(pending) = self.prepare_scene(index)? {
-                return Ok(pending);
-            }
-            restore(self.server.as_ref(), scene)?;
-            scene.wait()?;
-            self.prepare_scene(index)?
-                .context("scene CPU data could not be restored")
-        })();
-        match prepared {
-            Ok(pending) => self.pending = Some(pending),
-            Err(error) => {
-                self.scenes.pop();
-                return Err(error);
-            }
-        }
-        self.complete_pending(true)
-    }
-
-    pub fn set_skybox(
-        &mut self,
-        gpu: &Arc<Gpu>,
-        descriptors: &Arc<Descriptors>,
-        texture: &Handle<CpuTexture>,
-    ) -> Result<()> {
-        self.assets.check_device(gpu, descriptors)?;
-        self.complete_pending(true)?;
-        if !matches!(texture.state(), LoadState::CpuReleased { .. }) {
-            texture.wait()?;
-        }
-        let pending = if let Some(pending) = self.prepare_skybox(texture)? {
-            pending
-        } else {
-            restore(self.server.as_ref(), texture)?;
-            texture.wait()?;
-            self.prepare_skybox(texture)?
-                .context("skybox CPU data could not be restored")?
-        };
-        self.queue_skybox(texture);
-        self.pending = Some(pending);
-        self.complete_pending(true)
-    }
-
-    fn prepare_scene(&mut self, index: usize) -> Result<Option<Pending>> {
-        let handle = self.scenes[index].handle.clone();
-        handle.with_snapshot(|snapshot| {
-            let Some(scene) = snapshot else {
-                return Ok(None);
-            };
-            for instance in &scene.instances {
-                if Mat4::from_cols_array(&instance.transform)
-                    .determinant()
-                    .abs()
-                    < 1e-12
-                {
-                    continue;
-                }
-                let Some(material) = instance.material.get() else {
-                    return Ok(None);
-                };
-                if self.assets.cached_mesh(&instance.mesh).is_none() {
-                    let Some(mesh) = instance.mesh.get() else {
-                        return Ok(None);
-                    };
-                    mesh.validate()?;
-                }
-                material
-                    .shading_model
-                    .validate(material.clearcoat, material.hair)?;
-                for texture in [
-                    &material.base_color_tex,
-                    &material.mra_tex,
-                    &material.normal_tex,
-                    &material.clearcoat_tex,
-                    &material.clearcoat_roughness_tex,
-                    &material.clearcoat_normal_tex,
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    if self.assets.cached_texture(texture).is_none() {
-                        let Some(texture) = texture.get() else {
-                            return Ok(None);
-                        };
-                        texture.validate()?;
-                    }
-                }
-            }
-            let mut upload = self.assets.begin()?;
-            let mut meshes = Vec::with_capacity(scene.instances.len());
-            for instance in &scene.instances {
-                let model = Mat4::from_cols_array(&instance.transform);
-                let determinant = model.determinant();
-                if determinant.abs() < 1e-12 {
-                    continue;
-                }
-                let material = instance
-                    .material
-                    .snapshot()
-                    .context("material is not loaded")?;
-                let mut textures = std::array::from_fn(|_| None);
-                for (slot, texture) in textures.iter_mut().zip([
-                    &material.base_color_tex,
-                    &material.mra_tex,
-                    &material.normal_tex,
-                    &material.clearcoat_tex,
-                    &material.clearcoat_roughness_tex,
-                    &material.clearcoat_normal_tex,
-                ]) {
-                    if let Some(texture) = texture {
-                        *slot = Some(self.assets.texture(&mut upload, texture)?);
-                    }
-                }
-                let geometry = self.assets.mesh(&mut upload, &instance.mesh)?;
-                if material.hair.is_some() && !geometry.has_tangents {
-                    return Err(AssetError::new(
-                        ErrorKind::InvalidData,
-                        "hair geometry requires root-to-tip tangents",
-                    )
-                    .into());
-                }
-                meshes.push(GpuMesh {
-                    geometry,
-                    model: model.to_cols_array(),
-                    normal_matrix: model.inverse().transpose().to_cols_array(),
-                    mirrored: determinant < 0.0,
-                    base_color: material.base_color,
-                    metallic: material.metallic,
-                    roughness: material.roughness,
-                    shading_model: material.shading_model,
-                    clearcoat: material.clearcoat,
-                    hair: material.hair,
-                    textures,
-                });
-                upload.consumed(&instance.material, &material);
-            }
-            upload.consumed(&handle, &scene);
-            Ok(Some(Pending {
-                ticket: self.assets.submit(upload)?,
-                value: Prepared::Scene {
-                    index,
-                    revision: scene.revision,
-                    meshes,
-                },
-            }))
-        })
-    }
-
-    fn prepare_skybox(&mut self, handle: &Handle<CpuTexture>) -> Result<Option<Pending>> {
-        handle.with_snapshot(|snapshot| {
-            let cube = if let Some(binding) = self.assets.cached_texture(handle) {
-                binding.view().texture().desc().cube
-            } else if let Some(texture) = snapshot {
-                texture.validate()?;
-                texture.is_cubemap
-            } else {
-                return Ok(None);
-            };
-            if !cube {
-                return Err(
-                    AssetError::new(ErrorKind::InvalidData, "skybox must be a cubemap").into(),
-                );
-            }
-            let mut upload = self.assets.begin()?;
-            let binding = self.assets.texture(&mut upload, handle)?;
-            Ok(Some(Pending {
-                ticket: self.assets.submit(upload)?,
-                value: Prepared::Skybox {
-                    handle: handle.clone(),
-                    revision: handle.revision().context("skybox has no revision")?,
-                    binding,
-                },
-            }))
-        })
-    }
-
-    fn complete_pending(&mut self, wait: bool) -> Result<()> {
-        let Some(pending) = &mut self.pending else {
-            return Ok(());
-        };
-        if wait {
-            pending.ticket.wait()?;
-        } else if !pending.ticket.poll()? {
-            return Ok(());
-        }
-        let mut pending = self.pending.take().unwrap();
-        let accepted = match pending.value {
-            Prepared::Scene {
-                index,
-                revision,
-                meshes,
-            } => {
-                self.scenes[index].meshes = meshes;
-                self.scenes[index].revision = Some(revision);
-                self.scenes[index].stream = StreamState::default();
-                true
-            }
-            Prepared::Skybox {
-                handle,
-                revision,
-                binding,
-            } => {
-                if let Some(skybox) = self
-                    .skybox
-                    .as_mut()
-                    .filter(|skybox| skybox.handle == handle)
-                {
-                    self.ibl.set_skybox(binding)?;
-                    skybox.revision = Some(revision);
-                    skybox.stream = StreamState::default();
-                    true
-                } else {
-                    false
-                }
-            }
-        };
-        if accepted {
-            pending.ticket.release_cpu();
-        }
-        self.assets.recycle(pending.ticket);
-        Ok(())
-    }
-
-    fn update_assets(&mut self) -> Result<()> {
-        zenith_core::profile::scope!("Scene asset update");
-        self.complete_pending(false)?;
-        if self.pending.is_some() {
-            return Ok(());
-        }
-        for index in 0..self.scenes.len() {
-            let entry = &mut self.scenes[index];
-            if !entry.stream.needs_update(&entry.handle, entry.revision) {
-                continue;
-            }
-            if !self.geometry_ready(false)? {
-                continue;
-            }
-            match self.prepare_scene(index) {
-                Ok(Some(pending)) => {
-                    self.pending = Some(pending);
-                    return Ok(());
-                }
-                Ok(None) => {
-                    let entry = &mut self.scenes[index];
-                    entry.stream.restore(self.server.as_ref(), &entry.handle);
-                }
-                Err(error) if error.downcast_ref::<AssetError>().is_some() => {
-                    let entry = &mut self.scenes[index];
-                    entry.stream.fail(&entry.handle, error);
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        let skybox = self.skybox.as_mut().and_then(|skybox| {
-            skybox
-                .stream
-                .needs_update(&skybox.handle, skybox.revision)
-                .then(|| skybox.handle.clone())
-        });
-        if let Some(handle) = skybox {
-            match self.prepare_skybox(&handle) {
-                Ok(Some(pending)) => self.pending = Some(pending),
-                Ok(None) => self
-                    .skybox
-                    .as_mut()
-                    .unwrap()
-                    .stream
-                    .restore(self.server.as_ref(), &handle),
-                Err(error) if error.downcast_ref::<AssetError>().is_some() => {
-                    self.skybox.as_mut().unwrap().stream.fail(&handle, error)
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(())
-    }
     pub fn prepare_path_tracing_scene(&mut self) -> Result<Arc<PathTracingScene>> {
         anyhow::ensure!(
             self.gpu.ray_tracing_properties().is_some(),
             "path tracing requires ray tracing pipeline support"
         );
         self.update_assets()?;
+        self.current_path_tracing_scene()
+    }
+
+    fn current_path_tracing_scene(&mut self) -> Result<Arc<PathTracingScene>> {
         let instances: Vec<_> = self
-            .scenes
-            .iter()
-            .filter(|scene| scene.visible)
-            .flat_map(|scene| &scene.meshes)
+            .resources
+            .visible_meshes()
             .filter(|mesh| mesh.shading_model == zenith_asset::material::ShadingModel::Opaque)
             .map(|mesh| PathTracingInstance {
                 geometry: mesh.geometry.clone(),
@@ -861,7 +399,8 @@ impl WorldRenderer {
         batch: PathTracingBatch,
     ) -> Result<ImageId> {
         batch.validate()?;
-        self.assets
+        self.resources
+            .assets
             .check_device(builder.gpu(), builder.descriptors())?;
         let scene = self.prepare_path_tracing_scene()?;
         if self.path_tracing_renderer.is_none() {
@@ -924,7 +463,8 @@ impl WorldRenderer {
     ) -> Result<ImageId> {
         zenith_core::profile::scope!("Scene preparation and passes");
         if self.render_mode == RenderMode::PathTracing {
-            self.assets
+            self.resources
+                .assets
                 .check_device(builder.gpu(), builder.descriptors())?;
             let scene = self.prepare_path_tracing_scene()?;
             if self.path_tracing_renderer.is_none() {
@@ -951,10 +491,8 @@ impl WorldRenderer {
         let instances = if self.lighting_settings.shadows.enabled
             || self.lighting_settings.ambient_occlusion.enabled
         {
-            self.scenes
-                .iter()
-                .filter(|scene| scene.visible)
-                .flat_map(|scene| &scene.meshes)
+            self.resources
+                .visible_meshes()
                 .filter(|mesh| mesh.shading_model != zenith_asset::material::ShadingModel::Hair)
                 .filter_map(|mesh| {
                     Some(AccelerationInstance {
@@ -970,10 +508,8 @@ impl WorldRenderer {
             self.acceleration
                 .prepare(builder.gpu(), instances, Access::AS_FRAGMENT_READ)?;
         let hair_meshes: Vec<_> = self
-            .scenes
-            .iter()
-            .filter(|s| s.visible)
-            .flat_map(|s| &s.meshes)
+            .resources
+            .visible_meshes()
             .filter(|m| m.shading_model == zenith_asset::material::ShadingModel::Hair)
             .collect();
         if !hair_meshes.is_empty() && self.hair_renderer.is_none() {
@@ -1002,16 +538,14 @@ impl WorldRenderer {
         ];
         let mut draws = Vec::new();
         for mesh in self
-            .scenes
-            .iter()
-            .filter(|scene| scene.visible)
-            .flat_map(|scene| &scene.meshes)
+            .resources
+            .visible_meshes()
             .filter(|mesh| mesh.shading_model != zenith_asset::material::ShadingModel::Hair)
         {
             let vertices = builder.import_buffer(mesh.geometry.vertices.clone());
             let indices = builder.import_buffer(mesh.geometry.indices.clone());
             uses.extend([vertices.read(VERTEX_READ), indices.read(INDEX_READ)]);
-            let mut images = [None; 6];
+            let mut images = [None; MATERIAL_TEXTURES];
             for (slot, binding) in images.iter_mut().zip(&mesh.textures) {
                 if let Some(binding) = binding {
                     let id = builder.import_sampled(binding.clone())?;
@@ -1226,12 +760,13 @@ mod tests {
     mod shadows;
     mod streaming;
     use super::*;
+    use glam::Mat4;
     use std::time::{Duration, Instant};
     use zenith_asset::{
         material::{Material, MaterialData},
-        mesh::{Mesh, MeshInstanceData, SceneData, SceneNode, Vertex},
-        texture::TextureFormat,
-        AssetServer, ImportContext, Importer, MemorySource,
+        mesh::{Mesh, MeshInstanceData, Scene, SceneData, SceneNode, Vertex},
+        texture::{Texture as CpuTexture, TextureFormat},
+        AssetError, AssetServer, ErrorKind, ImportContext, Importer, MemorySource,
     };
     use zenith_rendergraph::ResourceCache;
 
@@ -1424,8 +959,8 @@ mod tests {
             renderer.add_scene(&gpu, &descriptors, &scene)?;
             assert_eq!(renderer.upload_stats().bytes, counts.bytes);
             assert!(Arc::ptr_eq(
-                &renderer.scenes[0].meshes[0].geometry,
-                &renderer.scenes[1].meshes[0].geometry
+                &renderer.resources.scenes[0].meshes[0].geometry,
+                &renderer.resources.scenes[1].meshes[0].geometry
             ));
             let mut cache = ResourceCache::default();
             let before = frame(&mut renderer, &gpu, &descriptors, &mut cache)?;
@@ -1435,7 +970,12 @@ mod tests {
             scene.wait()?;
             let revision = scene.snapshot().unwrap().revision;
             let started = Instant::now();
-            while renderer.scenes.iter().any(|s| s.revision != Some(revision)) {
+            while renderer
+                .resources
+                .scenes
+                .iter()
+                .any(|s| s.revision != Some(revision))
+            {
                 anyhow::ensure!(
                     started.elapsed() < Duration::from_secs(10),
                     "scene streaming timed out"

@@ -142,9 +142,9 @@ fn skybox_first_streaming_releases_cpu_and_restores_for_new_consumers() -> Resul
         renderer.geometry_ready(true)?;
         renderer.update_assets()?;
         assert_eq!(renderer.scene_status(index), Some(SceneStatus::Uploading));
-        assert!(renderer.scenes[index].meshes.is_empty());
+        assert!(renderer.resources.scenes[index].meshes.is_empty());
         assert!(mesh.get().is_some());
-        renderer.pending.as_mut().unwrap().ticket.wait()?;
+        renderer.resources.wait_for_upload()?;
         let loaded = frame(&mut renderer, &gpu, &descriptors, &mut cache)?;
         assert_ne!(loaded, empty);
         assert!(matches!(
@@ -178,8 +178,8 @@ fn skybox_first_streaming_releases_cpu_and_restores_for_new_consumers() -> Resul
             if release_metadata { 4 } else { 0 }
         );
         assert!(Arc::ptr_eq(
-            &renderer.scenes[index].meshes[0].geometry,
-            &renderer.scenes[duplicate].meshes[0].geometry
+            &renderer.resources.scenes[index].meshes[0].geometry,
+            &renderer.resources.scenes[duplicate].meshes[0].geometry
         ));
 
         let mut second = WorldRenderer::new(&gpu, &descriptors, 64, 64)?.with_asset_server(&assets);
@@ -196,7 +196,7 @@ fn skybox_first_streaming_releases_cpu_and_restores_for_new_consumers() -> Resul
         second.queue_skybox(&sky);
         let decodes = assets.stats().decodes;
         let start = Instant::now();
-        while second.skybox.as_ref().unwrap().revision != sky_revision {
+        while second.resources.skybox_revision() != sky_revision {
             anyhow::ensure!(
                 start.elapsed() < Duration::from_secs(10),
                 "skybox restoration timed out"
@@ -262,6 +262,11 @@ fn skybox_first_streaming_releases_cpu_and_restores_for_new_consumers() -> Resul
         let mut invalid_scene = template;
         invalid_scene.instances[0].mesh = invalid_mesh.clone();
         let invalid_scene = assets.add(invalid_scene);
+        let before = renderer.resources.scenes.len();
+        assert!(renderer
+            .add_scene(&gpu, &descriptors, &invalid_scene)
+            .is_err());
+        assert_eq!(renderer.resources.scenes.len(), before);
         let invalid_index = renderer.queue_scene(&invalid_scene);
         let counts = renderer.upload_stats();
         for _ in 0..3 {
@@ -274,6 +279,92 @@ fn skybox_first_streaming_releases_cpu_and_restores_for_new_consumers() -> Resul
         assert_eq!(renderer.upload_stats().bytes, counts.bytes);
         assert!(invalid_scene.get().is_some());
         assert!(invalid_mesh.get().is_some());
+    }
+    gpu.wait_idle()?;
+    drop(gpu);
+    anyhow::ensure!(
+        instance.validation_errors().is_empty(),
+        "streaming validation errors: {:?}",
+        instance.validation_errors()
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan validation, Slang, and supported GPU features"]
+fn superseded_uploads_never_replace_the_last_valid_resources() -> Result<()> {
+    std::env::set_current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
+    let instance = Instance::new(&[], true)?;
+    anyhow::ensure!(
+        instance.validation_enabled(),
+        "streaming test requires Vulkan validation"
+    );
+    let gpu = Gpu::new(
+        instance.clone(),
+        std::env::var("ZENITH_ADAPTER").ok().as_deref(),
+    )?;
+    {
+        let descriptors = Descriptors::new(&gpu, 512, 32)?;
+        let source = Arc::new(MemorySource::default());
+        source.insert("scene.testscene", vec![10])?;
+        source.insert("environment.sky", vec![255])?;
+        let assets = AssetServer::builder()
+            .source(source.clone())
+            .with_builtin_assets()
+            .register_importer(TestScene)
+            .register_importer(TestSky)
+            .cpu_retention::<Scene>(CpuRetention::ReleaseAfterUpload)
+            .cpu_retention::<CpuTexture>(CpuRetention::ReleaseAfterUpload)
+            .build()?;
+        let scene = assets.load_blocking::<Scene>("scene.testscene")?;
+        let sky = assets.load_blocking::<CpuTexture>("environment.sky")?;
+        let mut renderer =
+            WorldRenderer::new(&gpu, &descriptors, 64, 64)?.with_asset_server(&assets);
+        renderer.add_scene(&gpu, &descriptors, &scene)?;
+        renderer.set_skybox(&gpu, &descriptors, &sky)?;
+
+        let initial = scene.revision();
+        source.insert("scene.testscene", vec![40])?;
+        assets.reload(&scene)?;
+        scene.wait()?;
+        renderer.update_assets()?;
+        assert_eq!(renderer.scene_status(0), Some(SceneStatus::Uploading));
+        source.insert("scene.testscene", vec![80])?;
+        assets.reload(&scene)?;
+        scene.wait()?;
+        renderer.resources.wait_for_upload()?;
+        renderer.update_assets()?;
+        assert_eq!(renderer.resources.scenes[0].revision, initial);
+        assert!(scene.get().is_some());
+        renderer.resources.wait_for_upload()?;
+        renderer.update_assets()?;
+        assert_eq!(renderer.resources.scenes[0].revision, scene.revision());
+        assert!(scene.get().is_none());
+
+        let initial = sky.revision();
+        source.insert("environment.sky", vec![100])?;
+        assets.reload(&sky)?;
+        sky.wait()?;
+        renderer.update_assets()?;
+        source.insert("environment.sky", vec![60])?;
+        assets.reload(&sky)?;
+        sky.wait()?;
+        renderer.resources.wait_for_upload()?;
+        renderer.update_assets()?;
+        assert_eq!(renderer.resources.skybox_revision(), initial);
+        assert!(sky.get().is_some());
+
+        source.insert("other.sky", vec![200])?;
+        let other = assets.load_blocking::<CpuTexture>("other.sky")?;
+        renderer.queue_skybox(&other);
+        renderer.resources.wait_for_upload()?;
+        renderer.update_assets()?;
+        assert!(sky.get().is_some());
+        assert!(renderer.resources.skybox_revision().is_none());
+        renderer.resources.wait_for_upload()?;
+        renderer.update_assets()?;
+        assert_eq!(renderer.resources.skybox_revision(), other.revision());
+        assert!(other.get().is_none());
     }
     gpu.wait_idle()?;
     drop(gpu);

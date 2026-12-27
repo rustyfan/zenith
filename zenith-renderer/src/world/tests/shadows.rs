@@ -129,13 +129,12 @@ fn directional_shadows_follow_offscreen_casters_and_streamed_geometry() -> Resul
                 shadowed, lit,
                 "capture mode must not cast ray-query shadows"
             );
-            assert!(
-                renderer
-                    .scenes
-                    .iter()
-                    .flat_map(|scene| &scene.meshes)
-                    .all(|mesh| mesh.geometry.blas.is_none())
-            );
+            assert!(renderer
+                .resources
+                .scenes
+                .iter()
+                .flat_map(|scene| &scene.meshes)
+                .all(|mesh| mesh.geometry.blas.is_none()));
             settings.shadows.enabled = false;
             renderer.set_lighting(settings)?;
             assert_eq!(frame(&mut renderer, &gpu, &descriptors, &mut cache)?, lit);
@@ -186,7 +185,7 @@ fn directional_shadows_follow_offscreen_casters_and_streamed_geometry() -> Resul
         let model = caster_transform()
             * Mat4::from_rotation_z(0.3)
             * Mat4::from_scale(Vec3::new(-1.0, 0.5, 1.0));
-        let mesh = &mut renderer.scenes[1].meshes[0];
+        let mesh = &mut renderer.resources.scenes[1].meshes[0];
         mesh.model = model.to_cols_array();
         mesh.normal_matrix = model.inverse().transpose().to_cols_array();
         mesh.mirrored = true;
@@ -195,17 +194,23 @@ fn directional_shadows_follow_offscreen_casters_and_streamed_geometry() -> Resul
             [0; 3]
         );
         let model = Mat4::from_translation(Vec3::new(0.0, 0.0, 4.0)) * model;
-        renderer.scenes[1].meshes[0].model = model.to_cols_array();
+        renderer.resources.scenes[1].meshes[0].model = model.to_cols_array();
         assert_eq!(frame(&mut renderer, &gpu, &descriptors, &mut cache)?, lit);
 
-        let old_blas = Arc::downgrade(renderer.scenes[1].meshes[0].geometry.blas.as_ref().unwrap());
+        let old_blas = Arc::downgrade(
+            renderer.resources.scenes[1].meshes[0]
+                .geometry
+                .blas
+                .as_ref()
+                .unwrap(),
+        );
         let uploads = renderer.upload_stats().meshes;
         source.insert("shadow.caster", vec![1])?;
         assets.reload(&caster)?;
         caster.wait()?;
         let revision = caster.revision().unwrap();
         let started = Instant::now();
-        while renderer.scenes[1].revision != Some(revision) {
+        while renderer.resources.scenes[1].revision != Some(revision) {
             anyhow::ensure!(
                 started.elapsed() < Duration::from_secs(10),
                 "shadow caster reload timed out"
@@ -220,7 +225,7 @@ fn directional_shadows_follow_offscreen_casters_and_streamed_geometry() -> Resul
         caster.wait()?;
         let revision = caster.revision().unwrap();
         let started = Instant::now();
-        while renderer.scenes[1].revision != Some(revision) {
+        while renderer.resources.scenes[1].revision != Some(revision) {
             anyhow::ensure!(
                 started.elapsed() < Duration::from_secs(10),
                 "shadow caster reload timed out"
