@@ -1,3 +1,6 @@
+#[path = "support/bmp.rs"]
+mod bmp;
+
 #[path = "support/pbr_scene.rs"]
 mod pbr_scene;
 
@@ -6,7 +9,6 @@ mod pbr_benchmark;
 
 use anyhow::Result;
 use glam::{Mat4, Vec3};
-use std::io::Write;
 use zenith::{
     asset::{mesh::Scene, texture::Texture as CpuTexture, AssetServer, FileSource},
     core::{
@@ -18,26 +20,6 @@ use zenith::{
     rendergraph::{RenderGraphBuilder, ResourceCache},
     rhi::{vk, Access, Descriptors, Gpu, Instance, MemoryDomain, TextureDesc},
 };
-
-fn save_bmp(path: &str, width: u32, height: u32, mut pixels: Vec<u8>) -> Result<()> {
-    let size = 54 + pixels.len() as u32;
-    let mut header = vec![0u8; 54];
-    header[..2].copy_from_slice(b"BM");
-    header[2..6].copy_from_slice(&size.to_le_bytes());
-    header[10..14].copy_from_slice(&54u32.to_le_bytes());
-    header[14..18].copy_from_slice(&40u32.to_le_bytes());
-    header[18..22].copy_from_slice(&width.to_le_bytes());
-    header[22..26].copy_from_slice(&(-(height as i32)).to_le_bytes());
-    header[26..28].copy_from_slice(&1u16.to_le_bytes());
-    header[28..30].copy_from_slice(&32u16.to_le_bytes());
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    let mut file = std::fs::File::create(path)?;
-    file.write_all(&header)?;
-    file.write_all(&pixels)?;
-    Ok(())
-}
 
 fn main() -> Result<()> {
     log::initialize(log::LevelFilter::Info)?;
@@ -269,7 +251,7 @@ fn main() -> Result<()> {
             let mut pixels = vec![0; (width * height * 4) as usize];
             readback.read(0, &mut pixels)?;
             let path = directory.join(format!("{model}-{label}.bmp"));
-            save_bmp(&path.to_string_lossy(), width, height, pixels)?;
+            bmp::save_rgba8(&path, width, height, pixels)?;
             log::info!("Saved {}", path.display());
         }
     }

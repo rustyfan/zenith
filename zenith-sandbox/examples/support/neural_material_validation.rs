@@ -1,3 +1,6 @@
+#[path = "bmp.rs"]
+mod bmp;
+
 use anyhow::{Result, ensure};
 use std::io::Write;
 use zenith::{
@@ -152,7 +155,7 @@ pub fn run() -> Result<()> {
         graph.record()?.submit()?.wait(10_000_000_000)?;
         let mut pixels = vec![0; (width * height * 4) as usize];
         readback.read(0, &mut pixels)?;
-        save_bmp(
+        bmp::save_rgba8(
             &directory.join(format!("{backend:?}.bmp")),
             width,
             height,
@@ -172,24 +175,5 @@ pub fn run() -> Result<()> {
         "Neural material validation passed. Captures: {}",
         directory.display()
     );
-    Ok(())
-}
-
-fn save_bmp(path: &std::path::Path, width: u32, height: u32, mut pixels: Vec<u8>) -> Result<()> {
-    let mut header = [0u8; 54];
-    header[..2].copy_from_slice(b"BM");
-    header[2..6].copy_from_slice(&(54 + pixels.len() as u32).to_le_bytes());
-    header[10..14].copy_from_slice(&54u32.to_le_bytes());
-    header[14..18].copy_from_slice(&40u32.to_le_bytes());
-    header[18..22].copy_from_slice(&width.to_le_bytes());
-    header[22..26].copy_from_slice(&(-(height as i32)).to_le_bytes());
-    header[26..28].copy_from_slice(&1u16.to_le_bytes());
-    header[28..30].copy_from_slice(&32u16.to_le_bytes());
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    let mut file = std::fs::File::create(path)?;
-    file.write_all(&header)?;
-    file.write_all(&pixels)?;
     Ok(())
 }

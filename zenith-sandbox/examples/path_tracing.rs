@@ -1,3 +1,6 @@
+#[path = "support/bmp.rs"]
+mod bmp;
+
 #[path = "support/pbr_scene.rs"]
 mod pbr_scene;
 
@@ -16,7 +19,7 @@ use zenith::{
         log,
         math::Degree,
     },
-    renderer::{PathTracingSettings, RenderMode, WorldRenderer},
+    renderer::{analyze::rmse, PathTracingSettings, RenderMode, WorldRenderer},
     rendergraph::{ImageId, RenderGraphBuilder, ResourceCache},
     rhi::{vk, Access, Descriptors, Gpu, Instance, Memory, MemoryDomain, TextureDesc},
 };
@@ -129,33 +132,14 @@ fn capture(
     graph.record()?.submit()?.wait(60_000_000_000)?;
     let mut pixels_ldr = vec![0; (WIDTH * HEIGHT * 4) as usize];
     ldr.read(0, &mut pixels_ldr)?;
-    for pixel in pixels_ldr.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    let mut header = [0u8; 54];
-    header[..2].copy_from_slice(b"BM");
-    header[2..6].copy_from_slice(&(54 + WIDTH * HEIGHT * 4).to_le_bytes());
-    header[10..14].copy_from_slice(&54u32.to_le_bytes());
-    header[14..18].copy_from_slice(&40u32.to_le_bytes());
-    header[18..22].copy_from_slice(&WIDTH.to_le_bytes());
-    header[22..26].copy_from_slice(&(-(HEIGHT as i32)).to_le_bytes());
-    header[26..28].copy_from_slice(&1u16.to_le_bytes());
-    header[28..30].copy_from_slice(&32u16.to_le_bytes());
-    let mut bmp = std::fs::File::create(directory.join(format!("{name}.bmp")))?;
-    bmp.write_all(&header)?;
-    bmp.write_all(&pixels_ldr)?;
+    bmp::save_rgba8(
+        &directory.join(format!("{name}.bmp")),
+        WIDTH,
+        HEIGHT,
+        pixels_ldr,
+    )?;
     log::info!("Saved {name}, {target} SPP");
     Ok(pixels)
-}
-
-fn rmse(a: &[[f32; 3]], b: &[[f32; 3]]) -> f64 {
-    (a.iter()
-        .flatten()
-        .zip(b.iter().flatten())
-        .map(|(a, b)| (f64::from(*a) - f64::from(*b)).powi(2))
-        .sum::<f64>()
-        / (a.len() * 3) as f64)
-        .sqrt()
 }
 
 fn mean(pixels: &[[f32; 3]]) -> f64 {
@@ -240,8 +224,8 @@ fn main() -> Result<()> {
                 &format!("spheres-ibl-{spp}spp"),
             )?);
         }
-        let coarse = rmse(&snapshots[0], &snapshots[2]);
-        let refined = rmse(&snapshots[1], &snapshots[2]);
+        let coarse = rmse(&snapshots[0], &snapshots[2])?;
+        let refined = rmse(&snapshots[1], &snapshots[2])?;
         ensure!(
             refined < coarse * 0.6,
             "IBL did not converge: 16 SPP {coarse}, 128 SPP {refined}"

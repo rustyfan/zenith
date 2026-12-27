@@ -1,6 +1,9 @@
+#[path = "bmp.rs"]
+mod bmp;
+
 use anyhow::{ensure, Result};
 use glam::Vec3;
-use std::{io::Write, sync::Arc};
+use std::sync::Arc;
 use zenith::{
     asset::{AssetServer, MemorySource},
     core::{
@@ -353,22 +356,12 @@ fn capture(
     }
     let mut pixels = vec![0; (width * height * 4) as usize];
     readback.read(0, &mut pixels)?;
-    let mut header = [0u8; 54];
-    header[..2].copy_from_slice(b"BM");
-    header[2..6].copy_from_slice(&(54 + pixels.len() as u32).to_le_bytes());
-    header[10..14].copy_from_slice(&54u32.to_le_bytes());
-    header[14..18].copy_from_slice(&40u32.to_le_bytes());
-    header[18..22].copy_from_slice(&width.to_le_bytes());
-    header[22..26].copy_from_slice(&(-(height as i32)).to_le_bytes());
-    header[26..28].copy_from_slice(&1u16.to_le_bytes());
-    header[28..30].copy_from_slice(&32u16.to_le_bytes());
-    let mut bmp = pixels.clone();
-    for pixel in bmp.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    let mut file = std::fs::File::create(directory.join(format!("{name}.bmp")))?;
-    file.write_all(&header)?;
-    file.write_all(&bmp)?;
+    bmp::save_rgba8(
+        &directory.join(format!("{name}.bmp")),
+        width,
+        height,
+        pixels.clone(),
+    )?;
     Ok(pixels)
 }
 

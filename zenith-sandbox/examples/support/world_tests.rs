@@ -1,3 +1,6 @@
+#[path = "bmp.rs"]
+mod bmp;
+
 use super::*;
 use std::time::{Duration, Instant};
 use zenith::rendergraph::ResourceCache;
@@ -52,7 +55,6 @@ fn ready_frames(
 #[test]
 #[ignore = "requires Vulkan validation, Slang, and the included render assets"]
 fn living_room_default_streams_and_renders() -> anyhow::Result<()> {
-    use std::io::Write;
     use zenith::rhi::{Access, MemoryDomain};
 
     std::env::set_current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
@@ -138,22 +140,9 @@ fn living_room_default_streams_and_renders() -> anyhow::Result<()> {
         assert!(pixels
             .chunks_exact(4)
             .any(|p| p[0] > 32 && p[1] > 32 && p[2] > 32));
-        let mut header = [0u8; 54];
-        header[..2].copy_from_slice(b"BM");
-        header[2..6].copy_from_slice(&(54 + pixels.len() as u32).to_le_bytes());
-        header[10..14].copy_from_slice(&54u32.to_le_bytes());
-        header[14..18].copy_from_slice(&40u32.to_le_bytes());
-        header[18..22].copy_from_slice(&960i32.to_le_bytes());
-        header[22..26].copy_from_slice(&(-540i32).to_le_bytes());
-        header[26..28].copy_from_slice(&1u16.to_le_bytes());
-        header[28..30].copy_from_slice(&32u16.to_le_bytes());
-        for pixel in pixels.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-        }
-        std::fs::create_dir_all("target/living-room-integration")?;
-        let mut file = std::fs::File::create("target/living-room-integration/living-room-2.bmp")?;
-        file.write_all(&header)?;
-        file.write_all(&pixels)?;
+        let directory = std::path::Path::new("target/living-room-integration");
+        std::fs::create_dir_all(directory)?;
+        bmp::save_rgba8(&directory.join("living-room-2.bmp"), 960, 540, pixels)?;
     }
     gpu.wait_idle()?;
     drop(gpu);
