@@ -18,10 +18,13 @@ impl Gpu {
                 .get_physical_device_queue_family_properties(self.physical)
         };
         let bits = queues[self.queue_family as usize].timestamp_valid_bits;
-        ensure!(
-            count > 0 && bits > 0,
-            "timestamp queries unsupported or empty"
-        );
+        ensure!(count > 0, "timestamp count must be positive");
+        if bits == 0 {
+            anyhow::bail!(crate::UnsupportedHardware(format!(
+                "{} does not support timestamps on queue family {}",
+                self.info.name, self.queue_family
+            )));
+        }
         let raw = unsafe {
             self.raw.create_query_pool(
                 &vk::QueryPoolCreateInfo::default()

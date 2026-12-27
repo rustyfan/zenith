@@ -21,7 +21,7 @@ pub use capture::GraphicsMode;
 pub use command::{Access, Commands, SplitDependency, Submission};
 pub use cooperative::CooperativeCapabilities;
 pub use descriptors::{Descriptors, ImageBinding, Sampler};
-pub use device::{AdapterInfo, Gpu, Instance};
+pub use device::{AdapterInfo, Gpu, Instance, UnsupportedHardware};
 pub use memory::{Arguments, GpuAddress, Memory, MemoryDomain, MemorySlice};
 pub use raster::{
     Attachment, Blend, DepthAttachment, IndirectCount, RasterDesc, RasterPipeline, RasterState,

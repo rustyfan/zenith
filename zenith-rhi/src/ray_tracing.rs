@@ -184,10 +184,9 @@ impl Gpu {
             stages: desc.shaders.iter().map(|shader| shader.stage).collect(),
             max_recursion_depth: desc.max_recursion_depth,
         });
-        self.reload_service()
-            .track(super::shader_reload::Target::RayTracing(Arc::downgrade(
-                &pipeline,
-            )));
+        self.track_pipeline(super::shader_reload::Target::RayTracing(Arc::downgrade(
+            &pipeline,
+        )));
         self.pipelines
             .lock()
             .entries

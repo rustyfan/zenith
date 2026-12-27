@@ -726,10 +726,10 @@ impl Drop for ShaderReloadScope {
 }
 
 impl Gpu {
-    pub(crate) fn reload_service(&self) -> Arc<Reload> {
-        let mut weak = self.shader_reload.lock();
+    pub(crate) fn reload_service(&self) -> Option<Arc<Reload>> {
+        let mut weak = self.shader_reload.as_ref()?.lock();
         if let Some(reload) = weak.upgrade() {
-            return reload;
+            return Some(reload);
         }
         let reload = Reload::new(self.shader_recordings.clone()).unwrap_or_else(|error| {
             log::error!("{error:#}");
@@ -739,11 +739,21 @@ impl Gpu {
             })
         });
         *weak = Arc::downgrade(&reload);
-        reload
+        Some(reload)
+    }
+
+    fn active_reload(&self) -> Option<Arc<Reload>> {
+        self.shader_reload.as_ref()?.lock().upgrade()
+    }
+
+    pub(crate) fn track_pipeline(&self, target: Target) {
+        if let Some(reload) = self.active_reload() {
+            reload.track(target);
+        }
     }
 
     pub fn shader_reload_scope(&self) -> ShaderReloadScope {
-        match self.shader_reload.lock().upgrade() {
+        match self.active_reload() {
             Some(reload) => reload.begin(),
             None => {
                 self.shader_recordings
@@ -757,19 +767,11 @@ impl Gpu {
     }
 
     pub fn shader_reload_error(&self) -> Option<ShaderReloadError> {
-        self.shader_reload
-            .lock()
-            .upgrade()?
-            .state
-            .lock()
-            .error
-            .clone()
+        self.active_reload()?.state.lock().error.clone()
     }
 
     pub fn shader_reload_generation(&self) -> u64 {
-        self.shader_reload
-            .lock()
-            .upgrade()
+        self.active_reload()
             .map_or(0, |reload| reload.state.lock().generation)
     }
 }

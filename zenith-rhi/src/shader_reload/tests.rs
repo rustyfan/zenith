@@ -242,6 +242,34 @@ struct Root { uint* output; };
 "#;
 
 #[test]
+#[ignore = "requires Slang, Vulkan and validation"]
+fn headless_shaders_stay_fixed_and_report_compile_errors_without_reload() -> Result<()> {
+    let fixture = Fixture::new()?;
+    std::fs::write(&fixture.path, SOURCE)?;
+    let values = fixture.directory.join("values.slang");
+    std::fs::write(&values, "public uint changed_value() { return 7; }")?;
+    let instance = Instance::new(&[], true)?;
+    ensure!(instance.validation_enabled(), "test requires validation");
+    {
+        let gpu = Gpu::new_headless(instance.clone(), None, GraphicsMode::Full)?;
+        assert!(gpu.reload_service().is_none());
+        let compile = || gpu.compile_shader(&fixture.path, "compute_main", ShaderStage::Compute);
+        let shader = compile()?;
+        assert!(
+            shader.source.is_none() && shader.request.is_none() && shader.initial_watch.is_none()
+        );
+        let pipeline = gpu.compute(&shader)?;
+        assert_eq!(compute_output(&gpu, &pipeline)?, 7);
+        std::fs::write(&values, "invalid shader")?;
+        assert!(compile().is_err());
+        assert_eq!(compute_output(&gpu, &pipeline)?, 7);
+        assert!(gpu.active_reload().is_none());
+    }
+    assert!(instance.validation_errors().is_empty());
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires Slang, a Vulkan ray tracing device and validation"]
 fn saved_shaders_reload_transactionally_and_recover_with_existing_handles() -> Result<()> {
     let _ = log::initialize(log::LevelFilter::Info);
@@ -256,7 +284,7 @@ fn saved_shaders_reload_transactionally_and_recover_with_existing_handles() -> R
     );
     let gpu = Gpu::create(instance.clone(), None, None, GraphicsMode::Full)?;
     let empty_recording = gpu.commands()?;
-    assert!(gpu.shader_reload.lock().upgrade().is_none());
+    assert!(gpu.active_reload().is_none());
     let compute = gpu.compile_shader(&fixture.path, "compute_main", ShaderStage::Compute)?;
     let double = gpu.compile_shader_with_options(
         &fixture.path,
@@ -299,7 +327,10 @@ fn saved_shaders_reload_transactionally_and_recover_with_existing_handles() -> R
     )?;
     let mut request = (**compute.request.as_ref().unwrap()).clone();
     request.cache = None;
-    let uncached = gpu.reload_service().track_shader(request.compile()?)?;
+    let uncached = gpu
+        .reload_service()
+        .unwrap()
+        .track_shader(request.compile()?)?;
     assert!(
         uncached
             .dependencies
@@ -319,7 +350,7 @@ fn saved_shaders_reload_transactionally_and_recover_with_existing_handles() -> R
     }
     old_commands.barrier(Access::COMPUTE_WRITE, Access::HOST_READ)?;
     std::fs::write(&values, "public uint changed_value() { return 9; }")?;
-    wait_until(|| gpu.reload_service().state.lock().ready.is_some())?;
+    wait_until(|| gpu.reload_service().unwrap().state.lock().ready.is_some())?;
     drop(gpu.commands()?);
     assert_eq!(pipeline.generation(), 0);
     let mut submission = old_commands.submit()?;

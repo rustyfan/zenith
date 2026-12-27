@@ -314,6 +314,17 @@ impl Drop for Instance {
     }
 }
 
+#[derive(Debug)]
+pub struct UnsupportedHardware(pub String);
+
+impl std::fmt::Display for UnsupportedHardware {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UnsupportedHardware {}
+
 pub struct Gpu {
     pub(crate) capture: Option<super::capture::CaptureLayout>,
     pub(crate) instance: Arc<Instance>,
@@ -335,7 +346,7 @@ pub struct Gpu {
     pub(crate) next_recording: std::sync::atomic::AtomicU64,
     pub(crate) pools: Mutex<Vec<(vk::CommandPool, vk::CommandBuffer)>>,
     pub(crate) pipelines: Mutex<super::pipeline_cache::PipelineCache>,
-    pub(crate) shader_reload: Mutex<std::sync::Weak<super::shader_reload::Reload>>,
+    pub(crate) shader_reload: Option<Mutex<std::sync::Weak<super::shader_reload::Reload>>>,
     pub(crate) shader_recordings: Arc<std::sync::atomic::AtomicUsize>,
     pub info: AdapterInfo,
     pub(crate) enabled_cooperative: crate::CooperativeCapabilities,
@@ -357,11 +368,29 @@ impl Gpu {
         )
     }
 
+    pub fn new_headless(
+        instance: Arc<Instance>,
+        adapter_name: Option<&str>,
+        mode: super::GraphicsMode,
+    ) -> Result<Arc<Self>> {
+        Self::create_device(instance, adapter_name, None, mode, false)
+    }
+
     pub(crate) fn create(
         instance: Arc<Instance>,
         adapter_name: Option<&str>,
         surface: Option<vk::SurfaceKHR>,
         mode: super::GraphicsMode,
+    ) -> Result<Arc<Self>> {
+        Self::create_device(instance, adapter_name, surface, mode, true)
+    }
+
+    fn create_device(
+        instance: Arc<Instance>,
+        adapter_name: Option<&str>,
+        surface: Option<vk::SurfaceKHR>,
+        mode: super::GraphicsMode,
+        hot_reload: bool,
     ) -> Result<Arc<Self>> {
         let capture = mode == super::GraphicsMode::Capture;
         let physicals = unsafe { instance.raw.enumerate_physical_devices()? };
@@ -797,13 +826,18 @@ impl Gpu {
                 next_recording: std::sync::atomic::AtomicU64::new(0),
                 pools: Mutex::new(Vec::new()),
                 pipelines: Mutex::new(Default::default()),
-                shader_reload: Mutex::new(Default::default()),
+                shader_reload: hot_reload.then(Mutex::default),
                 shader_recordings: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 info,
                 enabled_cooperative,
             }));
         }
-        anyhow::bail!("No compatible adapter. {}", rejected.join("; "))
+        if rejected.is_empty()
+            && let Some(name) = adapter_name
+        {
+            rejected.push(format!("No device matches {name:?}"));
+        }
+        Err(UnsupportedHardware(format!("No compatible adapter. {}", rejected.join("; "))).into())
     }
 
     pub(crate) fn allocator(&self) -> &vk_mem::Allocator {

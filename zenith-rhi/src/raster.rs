@@ -106,10 +106,9 @@ impl Gpu {
                 samples: desc.samples,
             },
         });
-        self.reload_service()
-            .track(super::shader_reload::Target::Raster(Arc::downgrade(
-                &pipeline,
-            )));
+        self.track_pipeline(super::shader_reload::Target::Raster(Arc::downgrade(
+            &pipeline,
+        )));
         self.pipelines
             .lock()
             .entries

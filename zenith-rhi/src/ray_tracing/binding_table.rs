@@ -161,8 +161,7 @@ impl Gpu {
             recipe,
             generation: std::sync::atomic::AtomicU64::new(pipeline.generation()),
         });
-        self.reload_service()
-            .track(crate::shader_reload::Target::Table(Arc::downgrade(&table)));
+        self.track_pipeline(crate::shader_reload::Target::Table(Arc::downgrade(&table)));
         Ok(table)
     }
 

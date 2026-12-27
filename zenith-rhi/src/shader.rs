@@ -44,6 +44,17 @@ pub struct ShaderOptions<'a> {
     pub defines: &'a [(&'a str, &'a str)],
 }
 
+impl ShaderOptions<'_> {
+    pub fn debug_from_env() -> Result<bool> {
+        match std::env::var("ZENITH_SHADER_DEBUG").as_deref() {
+            Ok("1") => Ok(true),
+            Ok("0") => Ok(false),
+            Err(std::env::VarError::NotPresent) => Ok(cfg!(debug_assertions)),
+            _ => anyhow::bail!("ZENITH_SHADER_DEBUG must be 0 or 1"),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Shader {
     pub(crate) code: Vec<u32>,
@@ -133,25 +144,26 @@ impl Gpu {
             "ray tracing shaders require an enabled ray tracing pipeline device"
         );
         let heap_strides = self.descriptor_strides()?;
-        let debug = match std::env::var("ZENITH_SHADER_DEBUG") {
-            Ok(value) if value == "1" => true,
-            Ok(value) if value == "0" => false,
-            Err(std::env::VarError::NotPresent) => cfg!(debug_assertions),
-            _ => anyhow::bail!("ZENITH_SHADER_DEBUG must be 0 or 1"),
-        };
+        let debug = ShaderOptions::debug_from_env()?;
         let reload = self.reload_service();
-        let shader =
-            match compile_shader_options(path.as_ref(), entry, stage, heap_strides, debug, options)
-            {
-                Ok(shader) => shader,
-                Err(error) => {
-                    reload.failure(format!(
-                        "Shader compilation failed: {} ({entry}, {stage:?})\n{error:#}",
-                        path.as_ref().display()
-                    ));
-                    return Err(error);
-                }
-            };
+        let compiled = compile_shader_options(
+            path.as_ref(),
+            entry,
+            stage,
+            heap_strides,
+            debug,
+            options,
+            reload.is_some(),
+        );
+        let Some(reload) = reload else {
+            return compiled;
+        };
+        let shader = compiled.inspect_err(|error| {
+            reload.failure(format!(
+                "Shader compilation failed: {} ({entry}, {stage:?})\n{error:#}",
+                path.as_ref().display()
+            ));
+        })?;
         reload.track_shader(shader)
     }
 }
@@ -206,6 +218,7 @@ fn compile_shader(
         heap_strides,
         debug,
         ShaderOptions::default(),
+        false,
     )
 }
 
@@ -230,6 +243,7 @@ fn compile_shader_options(
     heap_strides: (u64, u64),
     debug: bool,
     options: ShaderOptions<'_>,
+    hot_reload: bool,
 ) -> Result<Shader> {
     let path = path
         .canonicalize()
@@ -336,16 +350,22 @@ fn compile_shader_options(
     }
     let root = std::env::var_os("ZENITH_SHADER_CACHE").unwrap_or_else(|| "asset/shaders".into());
     let cache_root = (root != "0").then(|| PathBuf::from(&root));
-    let request = super::shader_reload::CompileRequest::new(
-        &command,
-        &path,
-        entry_name.clone(),
-        stage,
-        heap_strides,
-        cache_root.clone(),
-    );
-    let started = SystemTime::now();
-    let initial_watch = super::shader_reload::Watch::read(&request, std::slice::from_ref(&path));
+    let request = hot_reload.then(|| {
+        Arc::new(super::shader_reload::CompileRequest::new(
+            &command,
+            &path,
+            entry_name.clone(),
+            stage,
+            heap_strides,
+            cache_root.clone(),
+        ))
+    });
+    let initial_watch = request.as_ref().map(|request| {
+        (
+            SystemTime::now(),
+            super::shader_reload::Watch::read(request, std::slice::from_ref(&path)),
+        )
+    });
     let compiled = compile_cached(&mut command, &path, cache_root.as_deref())?;
     let diagnostics = &compiled.diagnostics;
     if !diagnostics.trim().is_empty() {
@@ -373,8 +393,9 @@ fn compile_shader_options(
         stage,
         entry: entry_name,
         heap_strides,
-        request: Some(Arc::new(request)),
-        initial_watch: Some(initial_watch.compiled(&compiled.dependencies, started)),
+        request,
+        initial_watch: initial_watch
+            .map(|(started, watch)| watch.compiled(&compiled.dependencies, started)),
         dependencies: compiled.dependencies,
         source: None,
     })
@@ -491,10 +512,9 @@ impl Gpu {
             recipe,
             generation: std::sync::atomic::AtomicU64::new(0),
         });
-        self.reload_service()
-            .track(super::shader_reload::Target::Compute(Arc::downgrade(
-                &pipeline,
-            )));
+        self.track_pipeline(super::shader_reload::Target::Compute(Arc::downgrade(
+            &pipeline,
+        )));
         self.pipelines
             .lock()
             .entries
