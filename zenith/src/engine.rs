@@ -85,12 +85,7 @@ impl Engine {
         window: Arc<Window>,
         mode: zenith_rhi::GraphicsMode,
     ) -> anyhow::Result<Self> {
-        let validation = match std::env::var("ZENITH_VALIDATION").as_deref() {
-            Ok("0") => false,
-            Ok("1") => true,
-            Err(std::env::VarError::NotPresent) => cfg!(debug_assertions),
-            _ => anyhow::bail!("ZENITH_VALIDATION must be 0 or 1"),
-        };
+        let validation = crate::validation_from_env()?;
         let swapchain = Swapchain::new_with_mode(window.clone(), validation, mode)?;
         let gpu = swapchain.gpu().clone();
         let descriptors = Descriptors::new(&gpu, 16384, 256)?;
