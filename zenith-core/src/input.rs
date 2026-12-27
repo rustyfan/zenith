@@ -23,7 +23,6 @@ pub struct InputManager {
     keys_pressed: HashSet<KeyCode>,
     keys_just_pressed: HashSet<KeyCode>,
     keys_just_released: HashSet<KeyCode>,
-    keys_with_repeat: HashSet<KeyCode>,
     prev_keys_pressed: HashSet<KeyCode>,
 
     mouse_pressed: HashSet<MouseButton>,
@@ -49,7 +48,6 @@ impl InputManager {
             keys_pressed: HashSet::new(),
             keys_just_pressed: HashSet::new(),
             keys_just_released: HashSet::new(),
-            keys_with_repeat: HashSet::new(),
             prev_keys_pressed: HashSet::new(),
 
             mouse_pressed: HashSet::new(),
@@ -66,21 +64,10 @@ impl InputManager {
         match event {
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(keycode) = event.physical_key {
-                    match event.state {
-                        ElementState::Pressed => {
-                            if !event.repeat {
-                                // only register as pressed if it's not a repeat event
-                                self.keys_pressed.insert(keycode);
-                                self.keys_with_repeat.remove(&keycode);
-                            } else {
-                                // mark this key as having repeat events
-                                self.keys_with_repeat.insert(keycode);
-                            }
-                        }
-                        ElementState::Released => {
-                            self.keys_pressed.remove(&keycode);
-                            self.keys_with_repeat.remove(&keycode);
-                        }
+                    if event.state == ElementState::Released {
+                        self.keys_pressed.remove(&keycode);
+                    } else if !event.repeat {
+                        self.keys_pressed.insert(keycode);
                     }
                 }
             }
@@ -209,7 +196,6 @@ impl InputManager {
         self.keys_pressed.clear();
         self.keys_just_pressed.clear();
         self.keys_just_released.clear();
-        self.keys_with_repeat.clear();
         self.mouse_pressed.clear();
         self.mouse_just_pressed.clear();
         self.mouse_just_released.clear();
@@ -332,6 +318,24 @@ impl InputActionMapper {
 mod tests {
     use super::*;
     use crate::camera::{Camera, CameraController};
+
+    #[test]
+    fn action_fires_once_per_press_and_resets_on_focus_loss() {
+        let mut input = InputActionMapper::new();
+        input.register_action("toggle", [KeyCode::KeyT]);
+        input.input.keys_pressed.insert(KeyCode::KeyT);
+        input.tick(0.0);
+        assert!(input.is_action_just_pressed("toggle"));
+        input.tick(0.0);
+        assert!(!input.is_action_just_pressed("toggle"));
+
+        input.on_window_event(&WindowEvent::Focused(false));
+        input.tick(0.0);
+        assert!(!input.input.is_key_pressed(KeyCode::KeyT));
+        input.input.keys_pressed.insert(KeyCode::KeyT);
+        input.tick(0.0);
+        assert!(input.is_action_just_pressed("toggle"));
+    }
 
     fn move_camera(fps: usize, smoothing: f32) -> f32 {
         let mut input = InputActionMapper::new();
