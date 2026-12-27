@@ -1,13 +1,13 @@
 use crate::Engine;
 use crate::app::RenderableApp;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 use zenith_core::log::info;
-use zenith_core::time::{Seconds, Timer};
 
 pub struct EngineLoop<A> {
     app: A,
@@ -15,12 +15,12 @@ pub struct EngineLoop<A> {
     engine: Option<Engine>,
 
     frame_count: u64,
-    frame_timer: Timer,
-    fps_timer: Timer,
+    last_frame: Instant,
+    fps_start: Instant,
     remaining_frames: Option<u64>,
     test_rendered: u64,
     test_resize: bool,
-    restore_at: Option<std::time::Instant>,
+    restore_at: Option<Instant>,
 }
 
 impl<A: RenderableApp> ApplicationHandler for EngineLoop<A> {
@@ -39,10 +39,7 @@ impl<A: RenderableApp> ApplicationHandler for EngineLoop<A> {
                 window.request_redraw();
             }
         }
-        if self
-            .restore_at
-            .is_some_and(|time| std::time::Instant::now() >= time)
-        {
+        if self.restore_at.is_some_and(|time| Instant::now() >= time) {
             self.restore_at = None;
             if let Some(engine) = &self.engine {
                 engine.main_window.set_minimized(false);
@@ -145,19 +142,15 @@ impl<A: RenderableApp> EngineLoop<A> {
         app: A,
         graphics_mode: zenith_rhi::GraphicsMode,
     ) -> Result<Self, anyhow::Error> {
-        let mut frame_timer = Timer::new();
-        frame_timer.start();
-        let mut fps_timer = Timer::new();
-        fps_timer.start();
-
+        let now = Instant::now();
         Ok(Self {
             engine: None,
             app,
             graphics_mode,
 
             frame_count: 0u64,
-            frame_timer,
-            fps_timer,
+            last_frame: now,
+            fps_start: now,
             remaining_frames: std::env::var("ZENITH_TEST_FRAMES")
                 .ok()
                 .and_then(|v| v.parse().ok()),
@@ -206,7 +199,7 @@ impl<A: RenderableApp> EngineLoop<A> {
                 engine.request_exit();
             }
             WindowEvent::RedrawRequested => {
-                let update_start = std::time::Instant::now();
+                let update_start = Instant::now();
                 self.tick();
                 let update_time = update_start.elapsed();
 
@@ -230,8 +223,7 @@ impl<A: RenderableApp> EngineLoop<A> {
                     }
                     if self.test_resize && self.test_rendered == 250 {
                         engine.main_window.set_minimized(true);
-                        self.restore_at =
-                            Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
+                        self.restore_at = Some(Instant::now() + Duration::from_millis(100));
                     }
                 }
                 if let Some(remaining) = &mut self.remaining_frames {
@@ -250,19 +242,20 @@ impl<A: RenderableApp> EngineLoop<A> {
 
     #[profiling::function]
     fn tick(&mut self) {
-        self.frame_timer.tick();
-        let delta_time = self.frame_timer.elapsed::<Seconds>().value() as f32;
+        let now = Instant::now();
+        let delta_time = (now - self.last_frame).as_secs_f32();
+        self.last_frame = now;
 
-        let last_time_print_elapsed = self.fps_timer.elapsed_total::<Seconds>().value() as f32;
-        if last_time_print_elapsed > 1. {
-            let fps: u32 = (self.frame_count as f32 / last_time_print_elapsed).ceil() as u32;
+        let elapsed = (now - self.fps_start).as_secs_f32();
+        if elapsed > 1.0 {
+            let fps = (self.frame_count as f32 / elapsed).ceil() as u32;
             let engine = self.engine.as_ref().unwrap();
             info!(
                 "Frame rate: {} fps, pipelines: {}",
                 fps,
                 engine.pipeline_cache_size(),
             );
-            self.fps_timer.reset();
+            self.fps_start = Instant::now();
             self.frame_count = 0;
         }
 

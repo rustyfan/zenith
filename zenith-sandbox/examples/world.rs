@@ -13,6 +13,7 @@ mod tests;
 
 use glam::Vec3;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use winit::event::{DeviceEvent, ElementState, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::KeyCode;
@@ -24,7 +25,6 @@ use zenith::core::camera::{Camera, CameraController, NEAR_PLANE};
 use zenith::core::input::InputActionMapper;
 use zenith::core::log;
 use zenith::core::math::Degree;
-use zenith::core::time::{Milliseconds, Timer};
 use zenith::renderer::analyze::SnapshotMetadata;
 use zenith::renderer::{DebugMode, RenderMode, SceneStatus, WorldRenderer};
 use zenith::rendergraph::RenderGraphBuilder;
@@ -627,7 +627,7 @@ impl RenderableApp for WorldApp {
     fn on_gpu_timings(
         &mut self,
         frame_number: u64,
-        captured_at: std::time::Instant,
+        captured_at: Instant,
         passes: &[(String, f64)],
     ) {
         if let Some(graph) = &mut self.gpu_timing {
@@ -641,8 +641,7 @@ impl RenderableApp for WorldApp {
         descriptors: &Arc<Descriptors>,
         window: Arc<Window>,
     ) -> anyhow::Result<()> {
-        let mut prepare_timer = Timer::new();
-        prepare_timer.start();
+        let prepare_start = Instant::now();
 
         self.input
             .register_axis("walk", [KeyCode::KeyW], [KeyCode::KeyS], 0.2);
@@ -697,48 +696,33 @@ impl RenderableApp for WorldApp {
         self.controller
             .update_cameras(0.0, 0.0, 0.0, 0.0, self.cameras.iter_mut());
 
-        let mut load_timer = Timer::new();
-        load_timer.start();
         let skybox = &self.skybox;
-
-        let mut renderer_new_timer = Timer::new();
-        renderer_new_timer.start();
+        let renderer_start = Instant::now();
         let mut renderer = WorldRenderer::new(render_device, descriptors, size.width, size.height)?
             .with_asset_server(&self.assets);
         renderer.set_staging_cache_budget(0);
-        renderer_new_timer.stop();
-        let renderer_new_ms = renderer_new_timer.elapsed_total::<Milliseconds>().value();
 
-        let mut wait_timer = Timer::new();
-        wait_timer.start();
+        let wait_start = Instant::now();
         skybox.wait()?;
-        wait_timer.stop();
-        let wait_ms = wait_timer.elapsed_total::<Milliseconds>().value();
-        load_timer.stop();
-        let ready_ms = load_timer.elapsed_total::<Milliseconds>().value();
-        let mut upload_timer = Timer::new();
-        upload_timer.start();
+        let upload_start = Instant::now();
         renderer.set_skybox(render_device, descriptors, skybox)?;
         log::info!("Asset CPU counters: {:?}", self.assets.stats());
         log::info!("Asset GPU counters: {:?}", renderer.upload_stats());
-        self.assets.watch(Some(std::time::Duration::from_secs(1)));
-
-        upload_timer.stop();
-        let upload_ms = upload_timer.elapsed_total::<Milliseconds>().value();
+        self.assets.watch(Some(Duration::from_secs(1)));
+        let upload_end = Instant::now();
 
         self.world_renderer = Some(renderer);
         self.ui = Some(Egui::new(render_device, descriptors, window.clone())?);
         self.window = Some(window);
 
-        prepare_timer.stop();
-        let prepare_ms = prepare_timer.elapsed_total::<Milliseconds>().value();
+        let ms = |duration: Duration| duration.as_secs_f64() * 1_000.0;
         log::info!(
             "WorldApp prepare timings: prepare={:.3}ms, renderer_and_asset_wait={:.3}ms, asset_wait_after_renderer={:.3}ms, world_renderer_new={:.3}ms, gpu_upload={:.3}ms",
-            prepare_ms,
-            ready_ms,
-            wait_ms,
-            renderer_new_ms,
-            upload_ms
+            ms(prepare_start.elapsed()),
+            ms(upload_start - renderer_start),
+            ms(upload_start - wait_start),
+            ms(wait_start - renderer_start),
+            ms(upload_end - upload_start)
         );
         Ok(())
     }
