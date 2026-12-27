@@ -48,6 +48,3 @@ impl Drop for FrameCapture {
         CAPTURE.store(IDLE, Ordering::Release);
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,8 +1,11 @@
-use super::*;
+#![cfg(feature = "cpu-profiling")]
+
+use profiling::puffin;
+use zenith_core::profile::cpu::{begin_frame, capture_next_frame, capture_pending, is_recording};
 
 #[test]
 fn captures_complete_nested_frames_only_on_request_and_stops_on_unwind() {
-    crate::profile::initialize().unwrap();
+    zenith_core::profile::initialize().unwrap();
     let frames = puffin::GlobalFrameView::default();
     frames.lock().set_max_recent(1);
     frames.lock().set_max_slow(0);
@@ -36,7 +39,9 @@ fn captures_complete_nested_frames_only_on_request_and_stops_on_unwind() {
         let frame = view.latest_frame().unwrap();
         assert_ne!(Some(frame.frame_index()), previous);
         previous = Some(frame.frame_index());
-        let data = frame.unpacked().unwrap();
+        let data = frame
+            .unpacked()
+            .unwrap_or_else(|_| panic!("failed to unpack captured frame"));
         let root_id = view.scope_collection().fetch_by_name("test frame").unwrap();
         let stream = data
             .thread_streams
