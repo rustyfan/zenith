@@ -1,6 +1,8 @@
-#[allow(dead_code)]
-#[path = "world.rs"]
-mod world;
+// Run the shared scene's GPU tests only in the world example.
+#![cfg(not(test))]
+
+#[path = "support/world_app.rs"]
+mod world_app;
 
 #[cfg(feature = "benchmark-allocations")]
 #[path = "support/allocation_counter.rs"]
@@ -16,7 +18,7 @@ use zenith::rhi::{Descriptors, Gpu};
 use zenith::{App, Args, RenderContext, RenderableApp};
 
 struct Benchmark {
-    scene: world::WorldApp,
+    scene: world_app::WorldApp,
     warmup: u64,
     frames: u64,
     samples: Vec<(u64, f64, f64)>,
@@ -35,7 +37,7 @@ fn setting(name: &str, default: u64) -> u64 {
 impl App for Benchmark {
     fn new(args: &Args) -> anyhow::Result<Self> {
         Ok(Self {
-            scene: world::WorldApp::new(args)?,
+            scene: world_app::WorldApp::new(args)?,
             warmup: setting("ZENITH_BENCH_WARMUP", 3000),
             frames: 0,
             samples: Vec::with_capacity(20000),
