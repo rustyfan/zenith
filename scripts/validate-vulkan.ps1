@@ -58,12 +58,16 @@ try {
         Invoke-CargoCheck 'ui-window' @('test', '-p', 'zenith-ui', '--lib', '--', '--ignored', '--test-threads=1')
     }
     Invoke-CargoCheck 'cpu-profile-tests' @('test', '-p', 'zenith-core', '--features', 'cpu-profiling', '--test', 'cpu_profile')
+    Invoke-CargoCheck 'headless-retry' @('test', '-p', 'zenith', '--test', 'headless', '--', '--ignored')
     Invoke-CargoCheck 'sandbox-without-ui' @('check', '-p', 'zenith-sandbox', '--all-targets', '--no-default-features', '--features', 'cpu-profiling,benchmark-allocations,extra-image-formats')
+    Invoke-CargoCheck 'neural-headless-build' @('build', '-p', 'zenith-sandbox', '--example', 'neural_material', '--no-default-features')
+    & (Join-Path $repo 'zenith-sandbox/tests/neural_material.ps1') -Logs $logs
     Invoke-CargoCheck 'workspace-tests' @('test', '--workspace', '--all-targets')
     Invoke-CargoCheck 'shader-compiler-tests' @('test', '-p', 'zenith-rhi', '--lib', '--', '--ignored')
     Invoke-CargoCheck 'asset-runtime-tests' @('test', '-p', 'zenith-asset', '--no-default-features')
     Invoke-CargoCheck 'asset-parallel-runtime-tests' @('test', '-p', 'zenith-asset', '--no-default-features', '--features', 'parallel')
-    Invoke-CargoCheck 'asset-gpu-tests' @('test', '-p', 'zenith-renderer', '--lib', '--', '--ignored')
+    # Concurrent renderer fixtures can crash the Windows Vulkan validation layer.
+    Invoke-CargoCheck 'asset-gpu-tests' @('test', '-p', 'zenith-renderer', '--lib', '--', '--ignored', '--test-threads=1')
     Invoke-CargoCheck 'path-tracing-reference-scenes' @('run', '-p', 'zenith-sandbox', '--example', 'path_tracing')
     Invoke-CargoCheck 'asset-import-tests' @('test', '-p', 'zenith-asset', '--lib', '--', '--ignored')
     Invoke-CargoCheck 'workspace-doc-tests' @('test', '--workspace', '--doc')
@@ -87,5 +91,11 @@ try {
     }
 } finally {
     Pop-Location
-    foreach ($name in $originalEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $originalEnvironment[$name], 'Process') }
+    foreach ($name in $originalEnvironment.Keys) {
+        if ($null -eq $originalEnvironment[$name]) {
+            Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable($name, $originalEnvironment[$name], 'Process')
+        }
+    }
 }
