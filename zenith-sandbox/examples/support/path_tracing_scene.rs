@@ -1,60 +1,122 @@
-#[path = "sphere_mesh.rs"]
-mod sphere_mesh;
-
-use super::pbr_scene;
+use super::materials;
+use clap::ValueEnum;
 use glam::{Mat4, Vec3};
-use zenith::asset::{
-    material::Material,
-    mesh::{Mesh, MeshInstance, Scene, SceneNode, Vertex},
-    texture::{Texture, TextureFormat},
-    AssetServer, Handle,
+use materials::sphere_mesh;
+use serde::Serialize;
+use zenith::{
+    asset::{
+        material::Material,
+        mesh::{Mesh, MeshInstance, Scene, SceneNode, Vertex},
+        texture::Texture,
+        AssetServer, Handle,
+    },
+    core::{
+        camera::{Camera, NEAR_PLANE},
+        math::Degree,
+    },
+    renderer::{LightingSettings, WorldRenderer},
 };
 
-pub fn environment(assets: &AssetServer, white: bool) -> Handle<Texture> {
-    let size = 32;
-    let mut pixels = Vec::new();
-    for face in 0..6 {
-        for y in 0..size {
-            for x in 0..size {
-                let u = 2.0 * (x as f32 + 0.5) / size as f32 - 1.0;
-                let v = 2.0 * (y as f32 + 0.5) / size as f32 - 1.0;
-                let direction = match face {
-                    0 => Vec3::new(1.0, -v, -u),
-                    1 => Vec3::new(-1.0, -v, u),
-                    2 => Vec3::new(u, 1.0, v),
-                    3 => Vec3::new(u, -1.0, -v),
-                    4 => Vec3::new(u, -v, 1.0),
-                    _ => Vec3::new(-u, -v, -1.0),
-                }
-                .normalize();
-                let light = direction
-                    .dot(Vec3::new(-0.5, -0.7, 0.5).normalize())
-                    .max(0.0)
-                    .powf(40.0);
-                let color = if white {
-                    Vec3::ONE
-                } else {
-                    Vec3::new(0.08, 0.12, 0.2)
-                        + Vec3::new(0.35, 0.3, 0.23) * direction.z.max(0.0)
-                        + Vec3::new(6.0, 5.0, 3.5) * light
-                };
-                for value in color.extend(1.0).to_array() {
-                    pixels.extend(value.to_le_bytes());
-                }
-            }
+pub const HDR_MAP: &str = "texture/minedump_flats_4k.hdr";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExampleScene {
+    /// Cerberus model under the Minedump Flats environment
+    Cerberus,
+    /// Standard Lit grid under a directional light and studio IBL
+    Materials,
+    /// Colored room with directional and environment lighting
+    #[serde(rename = "room")]
+    #[value(name = "room")]
+    ColoredRoom,
+    /// Living Room 2 under the Minedump Flats environment
+    #[serde(rename = "living-room-2")]
+    #[value(name = "living-room-2")]
+    LivingRoom2,
+}
+
+impl ExampleScene {
+    pub fn load(self, assets: &AssetServer) -> anyhow::Result<Handle<Scene>> {
+        Ok(match self {
+            Self::Materials => materials::lit(assets),
+            Self::ColoredRoom => room(assets),
+            Self::Cerberus => assets.load("mesh/cerberus/scene.gltf")?,
+            Self::LivingRoom2 => assets.load("mesh/living-room-2/living-room-2.gltf")?,
+        })
+    }
+
+    pub fn camera(self, aspect: f32) -> Camera {
+        let (fov, position, target) = match self {
+            Self::Materials => return materials::camera(aspect),
+            Self::ColoredRoom => (60.0, Vec3::new(0.0, -8.0, 1.2), Vec3::new(0.0, 0.0, 1.2)),
+            Self::LivingRoom2 => (
+                91.0,
+                Vec3::new(2.25009, -6.17872, 1.31171),
+                Vec3::new(1.8156, -5.27823, 1.27508),
+            ),
+            Self::Cerberus => (90.0, Vec3::new(0.0, -90.0, 0.0), Vec3::ZERO),
+        };
+        let mut camera = Camera::new(Degree::new(fov), aspect, NEAR_PLANE);
+        camera.set_position(position);
+        camera.look_at(target);
+        camera
+    }
+
+    pub fn set_lighting(self, renderer: &mut WorldRenderer) -> anyhow::Result<()> {
+        if self == Self::Materials {
+            return materials::set_standard(renderer);
+        }
+        let mut lighting = renderer.lighting_settings();
+        let default = LightingSettings::default();
+        lighting.directional = default.directional;
+        lighting.sky_intensity = default.sky_intensity;
+        if self == Self::ColoredRoom {
+            lighting.directional.direction_to_light = Vec3::new(-0.3, -0.8, 1.0);
+            lighting.directional.intensity = 2.0;
+            lighting.sky_intensity = 0.5;
+        }
+        renderer.set_lighting(lighting)
+    }
+}
+
+pub fn frame_cerberus(scene: &Scene, camera: &mut Camera) -> bool {
+    let mut minimum = Vec3::splat(f32::INFINITY);
+    let mut maximum = Vec3::splat(f32::NEG_INFINITY);
+    for instance in &scene.instances {
+        let Some(mesh) = instance.mesh.get() else {
+            return false;
+        };
+        let transform = Mat4::from_cols_array(&instance.transform);
+        for vertex in &mesh.vertices {
+            let position = transform.transform_point3(Vec3::from_array(vertex.position));
+            minimum = minimum.min(position);
+            maximum = maximum.max(position);
         }
     }
-    assets.add(Texture {
-        width: size,
-        height: size,
-        mip_levels: 1,
-        is_cubemap: true,
-        format: TextureFormat::Rgba32Float,
-        pixels,
+    if !minimum.is_finite() || !maximum.is_finite() {
+        return false;
+    }
+    let center = (minimum + maximum) * 0.5;
+    let distance = (maximum - minimum).length().max(1.0) * 1.25;
+    camera.set_position(center - Vec3::Y * distance);
+    camera.look_at(center);
+    true
+}
+
+pub fn room_environment(assets: &AssetServer) -> Handle<Texture> {
+    materials::cubemap(assets, 32, |direction| {
+        let light = direction
+            .dot(Vec3::new(-0.5, -0.7, 0.5).normalize())
+            .max(0.0)
+            .powf(40.0);
+        Vec3::new(0.08, 0.12, 0.2)
+            + Vec3::new(0.35, 0.3, 0.23) * direction.z.max(0.0)
+            + Vec3::new(6.0, 5.0, 3.5) * light
     })
 }
 
-pub fn room(assets: &AssetServer) -> Handle<Scene> {
+fn room(assets: &AssetServer) -> Handle<Scene> {
     let sphere = sphere_mesh::sphere_mesh(assets);
     let mut instances = Vec::new();
     for (positions, normal, color) in [
@@ -146,19 +208,4 @@ pub fn room(assets: &AssetServer) -> Handle<Scene> {
         }],
         instances,
     })
-}
-
-pub fn white_furnace(assets: &AssetServer) -> Handle<Scene> {
-    let spheres = pbr_scene::spheres(assets);
-    let mut scene = (*spheres.get().unwrap()).clone();
-    scene.instances.retain(|instance| {
-        let metallic = instance.material.get().unwrap().metallic;
-        metallic == 0.0 || metallic == 1.0
-    });
-    for instance in &mut scene.instances {
-        let mut material = (*instance.material.get().unwrap()).clone();
-        material.base_color = [1.0; 4];
-        instance.material = assets.add(material);
-    }
-    assets.add(scene)
 }

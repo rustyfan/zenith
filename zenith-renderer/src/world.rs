@@ -38,13 +38,16 @@ bitflags::bitflags! {
     }
 }
 
-const MATERIAL_TEXTURES: usize = 6;
+const MATERIAL_TEXTURES: usize = 7;
 
 pub(crate) struct GpuMesh {
     pub(crate) geometry: Arc<Geometry>,
     pub(crate) model: [f32; 16],
     normal_matrix: [f32; 16],
     mirrored: bool,
+    double_sided: bool,
+    specular: zenith_asset::material::Specular,
+    emissive: [f32; 3],
     base_color: [f32; 4],
     metallic: f32,
     roughness: f32,
@@ -76,6 +79,10 @@ struct Root {
     coat_texture: u32,
     coat_roughness_texture: u32,
     coat_normal_texture: u32,
+    specular_color: [f32; 3],
+    specular_weight: f32,
+    emissive: [f32; 3],
+    emissive_texture: u32,
 }
 
 #[repr(C)]
@@ -331,10 +338,14 @@ impl WorldRenderer {
     }
 
     fn current_path_tracing_scene(&mut self) -> Result<Arc<PathTracingScene>> {
-        let instances: Vec<_> = self
+        let mut meshes: Vec<_> = self
             .resources
             .visible_meshes()
-            .filter(|mesh| mesh.shading_model == zenith_asset::material::ShadingModel::Opaque)
+            .filter(|mesh| mesh.shading_model != zenith_asset::material::ShadingModel::Hair)
+            .collect();
+        meshes.sort_by_key(|mesh| mesh.shading_model as u32);
+        let instances: Vec<_> = meshes
+            .into_iter()
             .map(|mesh| PathTracingInstance {
                 geometry: mesh.geometry.clone(),
                 textures: std::array::from_fn(|i| mesh.textures[i].clone()),
@@ -358,6 +369,24 @@ impl WorldRenderer {
                     roughness: mesh.roughness,
                     tangent_sign: if mesh.mirrored { -1.0 } else { 1.0 },
                     padding: 0,
+                    specular_color: mesh.specular.f0(),
+                    specular_weight: mesh.specular.weight,
+                    emissive: mesh.emissive,
+                    emissive_texture: mesh.textures[6]
+                        .as_ref()
+                        .map_or(u32::MAX, |image| image.index()),
+                    coat_weight: mesh.clearcoat.weight,
+                    coat_roughness: mesh.clearcoat.roughness,
+                    coat_normal_scale: mesh.clearcoat.normal_scale,
+                    coat_texture: mesh.textures[3]
+                        .as_ref()
+                        .map_or(u32::MAX, |image| image.index()),
+                    coat_roughness_texture: mesh.textures[4]
+                        .as_ref()
+                        .map_or(u32::MAX, |image| image.index()),
+                    coat_normal_texture: mesh.textures[5]
+                        .as_ref()
+                        .map_or(u32::MAX, |image| image.index()),
                 },
             })
             .collect();
@@ -507,6 +536,14 @@ impl WorldRenderer {
         let acceleration =
             self.acceleration
                 .prepare(builder.gpu(), instances, Access::AS_FRAGMENT_READ)?;
+        let reflections = if self.gpu.ray_tracing_properties().is_some()
+            && self.lighting_settings.local_reflections
+            && !self.debug_mode.contains(DebugMode::WHITE_FURNACE)
+        {
+            Some(self.current_path_tracing_scene()?)
+        } else {
+            None
+        };
         let hair_meshes: Vec<_> = self
             .resources
             .visible_meshes()
@@ -534,6 +571,8 @@ impl WorldRenderer {
             scene.gbuffer_a.write(COLOR_WRITE),
             scene.gbuffer_d.write(COLOR_WRITE),
             scene.gbuffer_c.write(COLOR_WRITE),
+            scene.gbuffer_e.write(COLOR_WRITE),
+            scene.emissive.write(COLOR_WRITE),
             scene.depth.write(DEPTH_WRITE),
         ];
         let mut draws = Vec::new();
@@ -559,6 +598,9 @@ impl WorldRenderer {
                 mesh.model,
                 mesh.normal_matrix,
                 mesh.mirrored,
+                mesh.double_sided,
+                mesh.specular,
+                mesh.emissive,
                 mesh.base_color,
                 mesh.metallic,
                 mesh.roughness,
@@ -570,11 +612,13 @@ impl WorldRenderer {
         let view_data = GpuViewData::new(&camera.view_data());
         let pipeline = self.pipeline.clone();
         let sampler = self.sampler.clone();
-        let (gbuffer_a, gbuffer_b, gbuffer_c, gbuffer_d, depth) = (
+        let (gbuffer_a, gbuffer_b, gbuffer_c, gbuffer_d, gbuffer_e, emissive, depth) = (
             scene.gbuffer_a,
             scene.gbuffer_b,
             scene.gbuffer_c,
             scene.gbuffer_d,
+            scene.gbuffer_e,
+            scene.emissive,
             scene.depth,
         );
         builder.pass("gbuffer", uses, move |ctx| {
@@ -583,6 +627,8 @@ impl WorldRenderer {
             let gbuffer_b = ctx.view(gbuffer_b)?;
             let gbuffer_c = ctx.view(gbuffer_c)?;
             let gbuffer_d = ctx.view(gbuffer_d)?;
+            let gbuffer_e = ctx.view(gbuffer_e)?;
+            let emissive = ctx.view(emissive)?;
             let depth = ctx.view(depth)?;
             let sampler = ctx.sampler(&sampler)?;
             ctx.commands.begin_rendering(
@@ -611,6 +657,18 @@ impl WorldRenderer {
                         store: true,
                         resolve: None,
                     },
+                    Attachment {
+                        view: &gbuffer_e,
+                        clear: Some([0.04, 0.04, 0.04, 1.0]),
+                        store: true,
+                        resolve: None,
+                    },
+                    Attachment {
+                        view: &emissive,
+                        clear: Some([0.0; 4]),
+                        store: true,
+                        resolve: None,
+                    },
                 ],
                 Some(DepthAttachment {
                     view: &depth,
@@ -626,6 +684,9 @@ impl WorldRenderer {
                 model,
                 normal_matrix,
                 mirrored,
+                double_sided,
+                specular,
+                emissive,
                 base_color,
                 metallic,
                 roughness,
@@ -635,7 +696,11 @@ impl WorldRenderer {
             ) in draws
             {
                 ctx.commands.raster_state(RasterState {
-                    cull: vk::CullModeFlags::BACK,
+                    cull: if double_sided {
+                        vk::CullModeFlags::NONE
+                    } else {
+                        vk::CullModeFlags::BACK
+                    },
                     front: if mirrored {
                         vk::FrontFace::CLOCKWISE
                     } else {
@@ -648,7 +713,7 @@ impl WorldRenderer {
                 })?;
                 let vertices = ctx.buffer(vertices)?;
                 let indices = ctx.buffer(indices)?;
-                let mut texture_indices = [u32::MAX; 6];
+                let mut texture_indices = [u32::MAX; 7];
                 for (slot, image) in texture_indices.iter_mut().zip(images) {
                     if let Some(image) = image {
                         *slot = ctx.sampled(image)?;
@@ -674,6 +739,10 @@ impl WorldRenderer {
                     coat_texture: texture_indices[3],
                     coat_roughness_texture: texture_indices[4],
                     coat_normal_texture: texture_indices[5],
+                    specular_color: specular.f0(),
+                    specular_weight: specular.weight,
+                    emissive,
+                    emissive_texture: texture_indices[6],
                 })?;
                 unsafe {
                     ctx.commands.draw_indexed(
@@ -718,6 +787,7 @@ impl WorldRenderer {
             self.lighting_settings,
             self.debug_mode.bits(),
             hdr_color,
+            reflections,
         )?;
         let hdr_color = if !hair_meshes.is_empty() {
             self.hair_renderer.as_ref().unwrap().render(
@@ -756,6 +826,8 @@ impl Drop for WorldRenderer {
 mod tests {
     mod ambient_occlusion;
     mod lighting;
+    mod materials;
+    use zenith_asset::Handle;
     mod post_processing;
     mod shadows;
     mod streaming;

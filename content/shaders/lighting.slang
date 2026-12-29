@@ -1,5 +1,7 @@
 import zenith_bindings;
 import shading.surface;
+import brdf.opaque;
+import brdf.clearcoat;
 import common.view;
 import shading.shading_data;
 import shading.opaque;
@@ -10,6 +12,7 @@ import shading.sh;
 import debug.debug;
 import raytracing.ray_query;
 import raytracing.hair_shadow;
+import raytracing.scene;
 
 [[vk::constant_id(0)]] const uint WHITE_FURNACE = 0;
 [[vk::constant_id(1)]] const uint MULTIPLE_SCATTERING = 1;
@@ -40,6 +43,10 @@ struct Root {
     float4* hair_materials;
     tex gbuffer_c;
     uint padding;
+    tex gbuffer_e;
+    tex emissive;
+    RayTracingInstance* reflection_instances;
+    uint64_t reflection_acceleration;
 };
 #include "zenith_root.slang"
 
@@ -82,22 +89,15 @@ PSOutput main(PSInput input) {
     Texture2D<float4> gbuffer_b = ResourceDescriptorHeap[NonUniformResourceIndex(root.gbuffer_b)];
     Texture2D<float4> gbuffer_c = ResourceDescriptorHeap[NonUniformResourceIndex(root.gbuffer_c)];
     let data = ShadingData.from_gbuffer(gbuffer_a.Load(pixel), gbuffer_b.Load(pixel), gbuffer_c.Load(pixel));
-    let base = data.basecolor;
     let n = data.normal;
-    let metallic = data.metallic;
-    let roughness = data.roughness;
     let v = -view_dir;
-    SurfaceInput surface;
-    surface.base = base;
-    surface.n = n;
-    surface.v = v;
-    surface.metallic = metallic;
-    surface.roughness = roughness;
-    surface.ao = ao * data.ao;
+    Texture2D<float4> optics_image = ResourceDescriptorHeap[NonUniformResourceIndex(root.gbuffer_e)];
+    let optics = optics_image.Load(pixel);
+    let surface = OpaqueInput(n, v, data.basecolor, data.metallic, data.roughness, optics.rgb, optics.a);
     SurfaceLighting lighting;
     lighting.sh = root.sh;
-    lighting.brdf_lut = root.brdf_lut;
-    lighting.brdf_average = root.brdf_average;
+    lighting.tables = BrdfTables(root.brdf_lut, root.brdf_average, root.linear_sampler);
+    lighting.ao = ao * data.ao;
     lighting.specular = root.specular;
     lighting.linear_sampler = root.linear_sampler;
     lighting.debug_mode = root.debug_mode;
@@ -106,19 +106,28 @@ PSOutput main(PSInput input) {
     lighting.max_mip = root.max_mip;
     lighting.furnace = furnace;
     lighting.multiple_scattering = MULTIPLE_SCATTERING != 0;
+    lighting.sky_intensity = root.sky_intensity;
+    lighting.position = surface_position(root.view, input.uv, depth);
+    lighting.instances = root.reflection_instances;
+    lighting.acceleration = root.reflection_acceleration;
+    lighting.ray_bias = root.shadow_bias;
+    lighting.shadows_enabled = root.shadows_enabled != 0;
     ShadingResult shaded;
     let model = data.shading_model;
     if ((root.debug_mode & DebugMode.ShadingModel) != 0) {
         output.output = float4(shading_model_color(model), 1.0);
         return output;
     }
+    let base = OpaqueBxDF.new(surface, lighting.tables, lighting.multiple_scattering, lighting.furnace);
     switch (model) {
         case ShadingModel.Opaque:
-            shaded = shade_opaque(surface, lighting);
+            shaded = shade_opaque(base, lighting);
             break;
         case ShadingModel.ClearCoat: {
             Texture2D<float4> gbufferd = ResourceDescriptorHeap[NonUniformResourceIndex(root.gbuffer_d)];
-            shaded = shade_clearcoat(surface, lighting, gbufferd.Load(pixel));
+            let coat = CoatData.from_gbuffer(gbufferd.Load(pixel));
+            let bxdf = ClearCoatBxDF.new(base, ClearCoatInput(coat.normal, coat.weight, coat.roughness));
+            shaded = shade_clearcoat(bxdf, lighting);
             break;
         }
         // Multilayer Hair is dispatched to the forward pass; this GBuffer has no strand parameters.
@@ -142,6 +151,7 @@ PSOutput main(PSInput input) {
         let position = surface_position(root.view, input.uv, depth);
         direct *= hair_transmittance(root.hair_acceleration, root.hair_materials, position, l, root.shadow_bias, root.shadow_distance);
     }
-    output.output = float4(direct + shaded.indirect * root.sky_intensity, 1.0);
+    Texture2D<float4> emissive = ResourceDescriptorHeap[NonUniformResourceIndex(root.emissive)];
+    output.output = float4(direct + shaded.indirect + emissive.Load(pixel).rgb, 1.0);
     return output;
 }

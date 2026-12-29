@@ -100,13 +100,15 @@ fn microfacet_energy_is_conserved_and_reciprocal() -> Result<()> {
                 geometry,
             });
         }
+        const FLOATS_PER_CASE: usize = 7 * 4;
         let count = cases.len();
         let input = gpu.allocate(
             std::mem::size_of_val(cases.as_slice()) as u64,
             MemoryDomain::Upload,
         )?;
         input.write(0, bytemuck::cast_slice(&cases))?;
-        let readback = gpu.allocate((count * 24 * 4) as u64, MemoryDomain::Readback)?;
+        let readback =
+            gpu.allocate((count * FLOATS_PER_CASE * 4) as u64, MemoryDomain::Readback)?;
         let shader = gpu.compile_shader(
             "content/shaders/brdf_validation.slang",
             "main",
@@ -158,19 +160,30 @@ fn microfacet_energy_is_conserved_and_reciprocal() -> Result<()> {
             },
         )?;
         builder.record()?.submit()?.wait(60_000_000_000)?;
-        let mut result = vec![0.0f32; count * 24];
+        let mut result = vec![0.0f32; count * FLOATS_PER_CASE];
         readback.read(0, bytemuck::cast_slice_mut(&mut result))?;
         let mut maximum_furnace_error = 0.0f32;
         let mut maximum_ibl_error = 0.0f32;
-        for (case, values) in cases.iter().zip(result.chunks_exact(24)) {
+        for (case, values) in cases.iter().zip(result.chunks_exact(FLOATS_PER_CASE)) {
             assert!(
                 values.iter().all(|x| x.is_finite() && *x >= 0.0),
                 "{case:?}: {values:?}"
             );
-            if case.geometry[..2] == [1.0, 1.0] {
-                // At alpha=1 and normal incidence, the GGX direction PDF is 1/(4*pi), including a 1/2 rejection mass.
-                for (actual, expected) in values[20..23].iter().zip([0.75, 11.0 / 24.0, 1.0 / 3.0])
-                {
+            assert_eq!(
+                &values[24..28],
+                &[0.0; 4],
+                "Opaque PDF, ClearCoat PDF, zero coat or tilted mixture mismatch: {case:?}: {:?}",
+                &values[24..28]
+            );
+            if case.geometry[0] == 1.0 && case.geometry[1] > 0.0 {
+                let y = Vec3::new(0.2126, 0.7152, 0.0722);
+                let f0 = Vec3::splat(0.04).lerp(Vec3::from_slice(&case.material), case.material[3]);
+                let single = f0 * values[3] + Vec3::splat(values[7]);
+                let specular = y.dot(single) / y.dot(Vec3::from_slice(&values[4..]));
+                // At alpha=1, VNDF reflection is uniform in NoL over [-NoV, 1].
+                let ggx = Vec3::new(1.0, 0.5, 1.0 / 3.0) / (1.0 + case.geometry[1]);
+                let moments = Vec3::new(1.0, 2.0 / 3.0, 0.5).lerp(ggx, specular);
+                for (actual, expected) in values[20..23].iter().zip(moments.to_array()) {
                     assert!(
                         (actual - expected).abs() < 1e-4,
                         "sampling moments: {case:?}: {values:?}"

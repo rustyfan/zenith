@@ -25,6 +25,10 @@ struct Root {
     tex coat_texture;
     tex coat_roughness_texture;
     tex coat_normal_texture;
+    float3 specular_color;
+    float specular_weight;
+    float3 emissive;
+    tex emissive_texture;
 };
 #include "zenith_root.slang"
 struct Varying { float4 position : SV_Position; float2 uv : TEXCOORD0; float3 normal : NORMAL; float4 tangent : TANGENT; };
@@ -40,9 +44,9 @@ Varying vsmain(uint id : SV_VulkanVertexID) {
     output.tangent = float4(input.tangent.w != 0.0 ? normalize(tangent_ws) : float3(0.0), input.tangent.w * root.tangent_sign);
     return output;
 }
-struct Output { float2 gbuffer_a : SV_Target0; float4 gbuffer_b : SV_Target1; float4 gbuffer_c : SV_Target2; float4 gbuffer_d : SV_Target3; };
+struct Output { float2 gbuffer_a : SV_Target0; float4 gbuffer_b : SV_Target1; float4 gbuffer_c : SV_Target2; float4 gbuffer_d : SV_Target3; float4 gbuffer_e : SV_Target4; float4 emissive : SV_Target5; };
 [shader("fragment")]
-Output psmain(Varying input) {
+Output psmain(Varying input, bool front_face : SV_IsFrontFace) {
     var base = root.base_color_factor;
     if (root.base_color_tex != 0xffffffff) { base *= sample_image(root.base_color_tex, root.sampler, input.uv); }
     var normal_ws = normalize(input.normal);
@@ -62,6 +66,7 @@ Output psmain(Varying input) {
             normal_ws = normalize(t * normal_ts.x + b * normal_ts.y + normal_ws * normal_ts.z);
         }
     }
+    if (!front_face) { normal_ws = -normal_ws; coat_normal = -coat_normal; }
     var metallic = root.metallic;
     var roughness = root.roughness;
     if (root.mra_tex != 0xffffffff) {
@@ -73,6 +78,10 @@ Output psmain(Varying input) {
     let data = ShadingData::new(base.xyz, normal_ws, metallic, roughness, 1.0, ShadingModel(root.shading_model));
     data.export_to_gbuffer(output.gbuffer_a, output.gbuffer_b, output.gbuffer_c);
     output.gbuffer_d = 0.0;
+    output.gbuffer_e = float4(root.specular_color, root.specular_weight);
+    var emissive = root.emissive;
+    if (root.emissive_texture != 0xffffffff) { emissive *= sample_image(root.emissive_texture, root.sampler, input.uv).rgb; }
+    output.emissive = float4(emissive, 0.0);
     if (root.shading_model != uint(ShadingModel.ClearCoat)) { return output; }
     var weight = root.coat_weight;
     var coat_roughness = root.coat_roughness;

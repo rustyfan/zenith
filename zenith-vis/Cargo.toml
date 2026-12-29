@@ -1,0 +1,20 @@
+[package]
+name = "zenith-vis"
+version = "0.1.0"
+edition = "2024"
+description = "Composable scientific views for egui and headless SVG export"
+
+[features]
+default = ["egui"]
+egui = ["dep:egui"]
+window = ["egui", "dep:zenith", "dep:winit"]
+
+[dependencies]
+anyhow.workspace = true
+egui = { workspace = true, optional = true }
+zenith = { path = "../zenith", features = ["ui"], optional = true }
+winit = { workspace = true, optional = true }
+
+[[example]]
+name = "window"
+required-features = ["window"]

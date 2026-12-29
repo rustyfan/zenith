@@ -1,5 +1,6 @@
 import zenith_bindings;
 import shading.shading_model;
+import brdf.bxdf;
 import brdf.hair_marschner;
 import common.view;
 import debug.debug;
@@ -90,9 +91,10 @@ Output psmain(Varying input) {
     let v = normalize(root.view->position.xyz - input.world);
     let l = root.direction.xyz;
     let furnace = (root.debug_mode & DebugMode.WhiteFurnace) != 0;
+    let bxdf = HairBxDF(root.hair, tangent, v, root.lobes, root.scattering_model, root.quality);
     var color = float3(0.0);
     if (!furnace && any(root.radiance.xyz > 0.0)) {
-        color = shade_hair_direct(root.hair, tangent, v, l, root.radiance.xyz, root.lobes, root.scattering_model, root.quality);
+        color = evaluate_direct(bxdf, l, root.radiance.xyz);
         if (root.opaque_acceleration != 0) {
             color *= ray_visibility(root.opaque_acceleration, input.world, l, l, root.bias, root.distance);
         }
@@ -100,8 +102,7 @@ Output psmain(Varying input) {
             l, root.bias, root.distance);
     }
     if (furnace || root.sky_intensity > 0.0) {
-        color += shade_hair_environment(root.hair, tangent, v, root.skybox, root.sampler,
-            root.environment_samples, furnace, root.lobes, root.scattering_model, root.quality)
+        color += shade_hair_environment(bxdf, root.skybox, root.sampler, root.environment_samples, furnace)
             * (furnace ? 1.0 : root.sky_intensity);
     }
     if ((root.debug_mode & DebugMode.HairTangent) != 0) { color = tangent * 0.5 + 0.5; }

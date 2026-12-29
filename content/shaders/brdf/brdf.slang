@@ -78,6 +78,7 @@ func brdf_lut_uv(float nov, float roughness) -> float2 {
 }
 
 struct MicrofacetEnergy {
+    float f90;
     // Single reflection energy for all outgoing directions
     float3 single_scattering;
     // Directional reflectance assign to the added specular lobe, already multiply by compensation. It is the total energy to redistribute
@@ -92,25 +93,30 @@ struct MicrofacetEnergy {
     float missing_average;
 
     static func new(float3 f0, float3 diffuse_color, float2 directional, float2 average) -> MicrofacetEnergy {
+        return MicrofacetEnergy.new(f0, diffuse_color, directional, average, 1.0);
+    }
+
+    static func new(float3 f0, float3 diffuse_color, float2 directional, float2 average, float f90) -> MicrofacetEnergy {
         MicrofacetEnergy energy;
+        energy.f90 = f90;
         let average_albedo = saturate(average.x + average.y);
         energy.missing_average = 1.0 - average_albedo;
-        let fresnel_average = f0 + (1.0 - f0) / 21.0;
+        let fresnel_average = f0 + (f90 - f0) / 21.0;
         // Kulla–Conty with Hill's correction: Favg^2 * Eavg / (1 - Favg * (1 - Eavg)).
         energy.compensation = fresnel_average * fresnel_average * average_albedo
             / max(1.0 - fresnel_average * energy.missing_average, 1e-6);
-        energy.single_scattering = f0 * directional.x + directional.y;
+        energy.single_scattering = f0 * directional.x + f90 * directional.y;
         // Ev = directional.x + directional.y, effective set the F0 to 1 to assume full reflectance
         energy.multiple_scattering = energy.compensation * (1.0 - saturate(directional.x + directional.y));
         energy.diffuse = diffuse_color * max(1.0 - energy.single_scattering - energy.multiple_scattering, 0.0);
-        let average_specular = f0 * average.x + average.y + energy.compensation * energy.missing_average;
+        let average_specular = f0 * average.x + f90 * average.y + energy.compensation * energy.missing_average;
         energy.diffuse_scale = energy.diffuse / max(1.0 - average_specular, 1e-6);
         return energy;
     }
 
     func evaluate(float3 f0, float2 light) -> float3 {
         let missing_light = 1.0 - saturate(light.x + light.y);
-        let specular_light = f0 * light.x + light.y + compensation * missing_light;
+        let specular_light = f0 * light.x + f90 * light.y + compensation * missing_light;
         // Normalized separable lobes integrate to the missing specular and remaining diffuse energy.
         return (multiple_scattering * missing_light / max(missing_average, 1e-6)
             + diffuse_scale * max(1.0 - specular_light, 0.0)) * ONE_OVER_PI;
@@ -124,6 +130,7 @@ struct MicrofacetEnergy {
 func evaluate_microfacet_brdf(float3 n, float3 v, float3 l, float alpha, float3 f0, MicrofacetEnergy energy, float2 light_integral) -> float3 {
     if (dot(n, v) <= 0.0 || dot(n, l) <= 0.0 || dot(l + v, l + v) <= 1e-8) { return 0.0; }
     let h = normalize(l + v);
-    let specular = fresnel_schlick_appro(f0, l, h) * ndf_ggx(n, h, alpha * alpha) * vis_smith_joint(v, l, n, alpha);
+    let fresnel = f0 + (energy.f90 - f0) * pow(1.0 - saturate(dot(l, h)), 5.0);
+    let specular = fresnel * ndf_ggx(n, h, alpha * alpha) * vis_smith_joint(v, l, n, alpha);
     return specular + energy.evaluate(f0, light_integral);
 }

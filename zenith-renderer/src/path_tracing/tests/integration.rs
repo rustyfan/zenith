@@ -132,6 +132,169 @@ fn mean(pixels: &[[f32; 4]]) -> Vec3 {
 
 #[test]
 #[ignore = "requires Vulkan validation, Slang, descriptor heaps, and ray tracing pipeline support"]
+fn white_environment_resolves_zero_energy_diffuse_and_clearcoat() -> Result<()> {
+    std::env::set_current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
+    let instance = Instance::new(&[], true)?;
+    ensure!(
+        instance.validation_enabled(),
+        "test requires Vulkan validation"
+    );
+    let gpu = Gpu::new(
+        instance.clone(),
+        std::env::var("ZENITH_ADAPTER").ok().as_deref(),
+    )?;
+    {
+        let descriptors = Descriptors::new(&gpu, 512, 32)?;
+        let assets = AssetServer::builder().with_builtin_assets().build()?;
+        let mut renderer = WorldRenderer::new(&gpu, &descriptors, 8, 8)?;
+        let sky = assets.add(CpuTexture {
+            width: 1,
+            height: 1,
+            mip_levels: 1,
+            is_cubemap: true,
+            format: TextureFormat::Rgba32Float,
+            pixels: bytemuck::cast_slice(&[1.0f32; 24]).to_vec(),
+        });
+        renderer.set_skybox(&gpu, &descriptors, &sky)?;
+        let mut lighting = renderer.lighting_settings();
+        lighting.directional.intensity = 0.0;
+        renderer.set_lighting(lighting)?;
+        let camera = Camera::new(Degree::new(0.001), 1.0, 0.1);
+        let mut cache = ResourceCache::default();
+        let mut mesh = plane(2.0, 0.0, 4.0, 4.0, -Vec3::Y);
+        for vertex in &mut mesh.vertices {
+            vertex.tangent = [1.0, 0.0, 0.0, 1.0];
+        }
+        let tilt = 60.0f32.to_radians();
+        let tilted_normal = assets.add(CpuTexture {
+            width: 1,
+            height: 1,
+            mip_levels: 1,
+            is_cubemap: false,
+            format: TextureFormat::Rgba32Float,
+            pixels: bytemuck::cast_slice(&[0.5 + 0.5 * tilt.sin(), 0.5, 0.0, 1.0]).to_vec(),
+        });
+        let mut index = 0;
+        let mut render = |material, sample_count| -> Result<Vec<[f32; 4]>> {
+            add_plane(
+                &mut renderer,
+                &gpu,
+                &descriptors,
+                &assets,
+                mesh.clone(),
+                material,
+            )?;
+            let pixels = frame(
+                &mut renderer,
+                &gpu,
+                &descriptors,
+                &mut cache,
+                &camera,
+                PathTracingBatch {
+                    sample_count,
+                    max_bounces: 1,
+                    ..Default::default()
+                },
+            )?;
+            renderer.set_scene_visible(index, false)?;
+            index += 1;
+            Ok(pixels)
+        };
+        for (base, weight, tilted) in [
+            (0.0, 0.0, false),
+            (1.0, 0.0, false),
+            (0.0, 0.01, false),
+            (1.0, 0.01, false),
+            (1.0, 1.0, false),
+            (0.0, 1.0, true),
+        ] {
+            let pixels = render(
+                Material {
+                    base_color: [base, base, base, 1.0],
+                    metallic: 0.0,
+                    roughness: 1.0,
+                    specular: zenith_asset::material::Specular {
+                        weight: 0.0,
+                        ..Default::default()
+                    },
+                    shading_model: ShadingModel::ClearCoat,
+                    clearcoat: ClearCoat {
+                        weight,
+                        roughness: 1.0,
+                        ..Default::default()
+                    },
+                    clearcoat_normal_tex: tilted.then(|| tilted_normal.clone()),
+                    ..Default::default()
+                },
+                if weight == 0.0 { 1 } else { 1024 },
+            )?;
+            if weight == 0.0 {
+                for pixel in pixels {
+                    assert!(
+                        (Vec3::from_slice(&pixel) - Vec3::splat(base))
+                            .abs()
+                            .max_element()
+                            < 1e-6
+                    );
+                }
+            } else {
+                // Unit-roughness GGX, Schlick F0=0.04, integrated over the geometric hemisphere.
+                let view = weight * if tilted { 0.01298452 } else { 0.01230638 };
+                let average = weight * 0.019011;
+                let expected = view + base * (1.0 - view) * (1.0 - average);
+                let actual = mean(&pixels);
+                let tolerance = if base == 0.0 { 0.02 * expected } else { 0.002 };
+                assert!(
+                    (actual - Vec3::splat(expected)).abs().max_element() < tolerance,
+                    "base {base}, coat {weight}: {actual:?}, expected {expected}"
+                );
+                if base == 1.0 && weight == 0.01 {
+                    // A weak coat should rarely displace cosine samples on a white diffuse base.
+                    let variance = pixels
+                        .iter()
+                        .map(|p| (p[0] - actual.x).powi(2))
+                        .sum::<f32>()
+                        / (pixels.len() - 1) as f32;
+                    assert!(variance < 1e-6, "weak coat variance: {variance}");
+                }
+            }
+        }
+
+        let polished = render(
+            Material {
+                base_color: [1.0, 0.8, 0.08, 1.0],
+                metallic: 1.0,
+                roughness: 0.0,
+                shading_model: ShadingModel::ClearCoat,
+                clearcoat: ClearCoat {
+                    weight: 1.0,
+                    roughness: 0.15,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            4096,
+        )?;
+        // Normal-incidence quadrature of both GGX lobes with the LUT transmission on each side.
+        let expected = Vec3::new(0.9616112, 0.7772849, 0.1137100);
+        let actual = mean(&polished);
+        assert!(
+            (actual - expected).abs().max_element() < 0.001,
+            "{actual:?}"
+        );
+    }
+    gpu.wait_idle()?;
+    drop(gpu);
+    ensure!(
+        instance.validation_errors().is_empty(),
+        "{:?}",
+        instance.validation_errors()
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan validation, Slang, descriptor heaps, and ray tracing pipeline support"]
 fn path_integrator_resolves_visibility_environment_energy_and_bounces() -> Result<()> {
     std::env::set_current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
     let _ = zenith_core::log::initialize(zenith_core::log::LevelFilter::Info);

@@ -1,5 +1,5 @@
 use crate::{
-    material::{ClearCoat, Material, MaterialData},
+    material::{ClearCoat, Material, MaterialData, Specular},
     mesh::{Mesh, MeshInstanceData, Scene, SceneData, SceneNode, Vertex},
     texture::{bake_image, Texture, TextureCompression, TextureSettings, TextureUsage},
     AssetError, ErrorKind, ImportContext, Importer, Result,
@@ -29,7 +29,7 @@ impl Importer for GltfImporter {
     type Settings = GltfSettings;
     type Output = Scene;
     const KEY: &'static str = "zenith.gltf";
-    const VERSION: u32 = 5;
+    const VERSION: u32 = 6;
     fn extensions(&self) -> &[&str] {
         &["gltf", "glb"]
     }
@@ -176,6 +176,31 @@ impl Importer for GltfImporter {
                     .and_then(|t| path(t, usage))
             };
             let data = MaterialData {
+                double_sided: material.double_sided(),
+                specular: Specular {
+                    weight: material
+                        .extension_value("KHR_materials_specular")
+                        .and_then(|e| e.get("specularFactor"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(1.0) as f32,
+                    color: material
+                        .extension_value("KHR_materials_specular")
+                        .and_then(|e| e.get("specularColorFactor"))
+                        .map(|v| serde_json::from_value(v.clone()))
+                        .transpose()
+                        .map_err(|e| AssetError::caused_by(ErrorKind::Import, "specular color", e))?
+                        .unwrap_or([1.0; 3]),
+                    ior: material
+                        .extension_value("KHR_materials_ior")
+                        .and_then(|e| e.get("ior"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(1.5) as f32,
+                },
+                transmission: material
+                    .extension_value("KHR_materials_transmission")
+                    .and_then(|e| e.get("transmissionFactor"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as f32,
                 shading_model: if material
                     .extension_value("KHR_materials_clearcoat")
                     .is_some()
@@ -205,7 +230,14 @@ impl Importer for GltfImporter {
                 base_color: pbr.base_color_factor(),
                 metallic: pbr.metallic_factor(),
                 roughness: pbr.roughness_factor(),
-                emissive: material.emissive_factor(),
+                emissive: material.emissive_factor().map(|value| {
+                    value
+                        * material
+                            .extension_value("KHR_materials_emissive_strength")
+                            .and_then(|e| e.get("emissiveStrength"))
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(1.0) as f32
+                }),
                 base_color_tex: pbr
                     .base_color_texture()
                     .and_then(|t| path(t.texture(), TextureUsage::Color)),

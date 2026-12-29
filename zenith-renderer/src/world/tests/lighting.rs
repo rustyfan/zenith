@@ -1,6 +1,26 @@
 use super::*;
 use glam::Vec3;
 
+#[test]
+fn lighting_validation_is_idempotent() -> Result<()> {
+    for direction in [
+        LightingSettings::default().directional.direction_to_light,
+        Vec3::new(0.5, -0.5, 1.0),
+        Vec3::new(-0.3, -0.8, 1.0),
+    ] {
+        let mut settings = LightingSettings::default();
+        settings.directional.direction_to_light = direction;
+        settings = settings.validated()?;
+        let expected = settings.directional.direction_to_light;
+        assert!(expected.is_normalized());
+        for _ in 0..64 {
+            settings = settings.validated()?;
+            assert_eq!(settings.directional.direction_to_light, expected);
+        }
+    }
+    Ok(())
+}
+
 fn center(pixels: &[u8]) -> [u8; 3] {
     let offset = (32 * 64 + 32) * 4;
     pixels[offset..offset + 3].try_into().unwrap()
@@ -487,6 +507,8 @@ fn hdr_white_furnace_is_preserved() -> Result<()> {
                     );
                     let coat = scene.gbuffer_d;
                     let model = scene.gbuffer_c;
+                    let optics = scene.gbuffer_e;
+                    let emissive = scene.emissive;
                     let n = Vec3::new((1.0 - nov * nov).sqrt(), -nov, 0.0);
                     let packed = n / n.abs().element_sum() * 0.5 + Vec3::splat(0.5);
                     builder.pass(
@@ -497,6 +519,8 @@ fn hdr_white_furnace_is_preserved() -> Result<()> {
                             ao.write(COLOR_WRITE),
                             coat.write(COLOR_WRITE),
                             model.write(COLOR_WRITE),
+                            optics.write(COLOR_WRITE),
+                            emissive.write(COLOR_WRITE),
                             depth.write(DEPTH_WRITE),
                         ],
                         move |ctx| {
@@ -537,6 +561,18 @@ fn hdr_white_furnace_is_preserved() -> Result<()> {
                                         store: true,
                                         resolve: None,
                                     },
+                                    Attachment {
+                                        view: &ctx.view(optics)?,
+                                        clear: Some([0.04, 0.04, 0.04, 1.0]),
+                                        store: true,
+                                        resolve: None,
+                                    },
+                                    Attachment {
+                                        view: &ctx.view(emissive)?,
+                                        clear: Some([0.0; 4]),
+                                        store: true,
+                                        resolve: None,
+                                    },
                                 ],
                                 Some(DepthAttachment {
                                     view: &ctx.view(depth)?,
@@ -565,6 +601,7 @@ fn hdr_white_furnace_is_preserved() -> Result<()> {
                         settings,
                         0,
                         output,
+                        None,
                     )?;
                     let destination = builder.import_buffer(readback.clone());
                     builder.pass(

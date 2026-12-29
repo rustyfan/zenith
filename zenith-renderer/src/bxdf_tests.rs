@@ -1,3 +1,5 @@
+mod hair;
+
 use anyhow::{ensure, Result};
 use bytemuck::{Pod, Zeroable};
 use std::f64::consts::PI;
@@ -197,7 +199,11 @@ fn bxdf_gpu_matches_independent_cpu_reference() -> Result<()> {
             MemoryDomain::Upload,
         )?;
         input.write(0, bytemuck::cast_slice(&cases))?;
-        let readback = gpu.allocate(cases.len() as u64 * 16, MemoryDomain::Readback)?;
+        const FLOATS_PER_CASE: usize = 8;
+        let readback = gpu.allocate(
+            (cases.len() * FLOATS_PER_CASE * size_of::<f32>()) as u64,
+            MemoryDomain::Readback,
+        )?;
         let mut cache = ResourceCache::default();
         let mut graph = RenderGraphBuilder::new(&gpu, &descriptors, &mut cache)?;
         let input_id = graph.import_buffer(input);
@@ -246,9 +252,13 @@ fn bxdf_gpu_matches_independent_cpu_reference() -> Result<()> {
             |_| Ok(()),
         )?;
         graph.record()?.submit()?.wait(10_000_000_000)?;
-        let mut bytes = vec![0; cases.len() * 16];
-        readback.read(0, &mut bytes)?;
-        for (index, (case, pixel)) in cases.iter().zip(bytes.chunks_exact(16)).enumerate() {
+        let mut values = vec![0.0f32; cases.len() * FLOATS_PER_CASE];
+        readback.read(0, bytemuck::cast_slice_mut(&mut values))?;
+        for (index, (case, pixel)) in cases
+            .iter()
+            .zip(values.chunks_exact(FLOATS_PER_CASE))
+            .enumerate()
+        {
             let hair = hair_reference(
                 case.hair,
                 case.angles[0] as f64,
@@ -256,6 +266,11 @@ fn bxdf_gpu_matches_independent_cpu_reference() -> Result<()> {
                 case.angles[2] as f64,
                 case.angles[3] != 0.0,
             );
+            let projection = if case.angles[3] == 0.0 {
+                1.0
+            } else {
+                f64::from(case.angles[0]).cos()
+            };
             let expected = [
                 hair[0],
                 hair[1],
@@ -265,9 +280,13 @@ fn bxdf_gpu_matches_independent_cpu_reference() -> Result<()> {
                     case.surface[1] as f64,
                     case.surface[2] as f64,
                 ),
+                hair[0] * projection,
+                hair[1] * projection,
+                hair[2] * projection,
             ];
-            for c in 0..4 {
-                let actual = f32::from_le_bytes(pixel[c * 4..c * 4 + 4].try_into()?) as f64;
+            ensure!(pixel[7] == 0.0, "hair sample or PDF failed at {index}");
+            for c in 0..expected.len() {
+                let actual = f64::from(pixel[c]);
                 ensure!(
                     actual.is_finite() && actual >= 0.0,
                     "nonfinite/negative BxDF at {index}:{c}"

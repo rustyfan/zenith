@@ -215,6 +215,40 @@ fn gltf_clearcoat_imports_factors_and_texture_usage() {
 }
 
 #[test]
+fn gltf_preserves_two_sided_dielectric_and_emissive_parameters() {
+    let source = fixture();
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&source.read("model/scene.gltf").unwrap()).unwrap();
+    document["materials"][0]["doubleSided"] = true.into();
+    document["materials"][0]["emissiveFactor"] = serde_json::json!([0.25, 0.5, 1.0]);
+    document["materials"][0]["extensions"] = serde_json::json!({
+        "KHR_materials_specular": {"specularFactor": 0.25, "specularColorFactor": [0.2, 0.6, 1.0]},
+        "KHR_materials_ior": {"ior": 1.33},
+        "KHR_materials_transmission": {"transmissionFactor": 0.75},
+        "KHR_materials_emissive_strength": {"emissiveStrength": 8.0}
+    });
+    source
+        .insert("model/scene.gltf", serde_json::to_vec(&document).unwrap())
+        .unwrap();
+    let server = AssetServer::builder()
+        .source(source)
+        .with_builtin_assets()
+        .build()
+        .unwrap();
+    let scene = server.load_blocking::<Scene>("model/scene.gltf").unwrap();
+    let material = scene.get().unwrap().instances[1].material.get().unwrap();
+    assert!(material.double_sided);
+    assert_eq!(material.specular.weight, 0.25);
+    assert_eq!(material.specular.color, [0.2, 0.6, 1.0]);
+    assert_eq!(material.specular.ior, 1.33);
+    assert_eq!(material.transmission, 0.75);
+    assert_eq!(material.emissive, [2.0, 4.0, 8.0]);
+    assert!(
+        (material.specular.f0()[2] - ((1.33f32 - 1.0) / (1.33 + 1.0)).powi(2) * 0.25).abs() < 1e-6
+    );
+}
+
+#[test]
 fn gltf_imports_authored_tangents_and_generates_missing_tangents() {
     for authored in [false, true] {
         let source = MemorySource::default();

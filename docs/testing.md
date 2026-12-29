@@ -43,10 +43,20 @@ Run `cargo run -q -p <PACKAGE> --example <NAME>` and append any arguments after 
 | Engine window loop | `zenith-sandbox` (binary) | Clear, present and exit |
 | Basic drawing | `zenith-sandbox` · `triangle` | Raster pipeline and draw submission |
 | Scene and interactive rendering | `zenith-sandbox` · `world` | Scene loading, interaction and resize with `ui` enabled |
-| Material response | `zenith-sandbox` · `bxdf_lab` | Open the lab or pass `validate` for captures. Add `einar` for the Einar scene |
-| PBR preview | `zenith-sandbox` · `pbr_preview` | Sphere captures by default. Optional arguments are `cerberus`, `closeup`, `furnace` and `benchmark` |
-| Path tracing | `zenith-sandbox` · `path_tracing` | Reference scenes and image errors |
+| Shading model changes | `zenith-sandbox` · [standard material grid](../skills/references/path-tracing-materials.md) | Run `path_tracing` with `capture` and `measure` using `--scene materials --model all` before and after. Compare all 18 Lit cells under the same conditions. |
+| PBR preview | `zenith-sandbox` · `pbr_preview` | Raster captures of the Lit grid by default. Optional arguments are `cerberus`, `closeup`, `furnace` (debug view) and `benchmark` |
+| Path tracing | `zenith-sandbox` · [`path_tracing`](cli.md#path-tracing) | Use `capture` for BMP and HDR PFM, `measure` for linear RGB RMSE and variance, and `validate` for reference scenes. Match the sample range to check that a capture reproduces a trial PFM. |
 | CPU measurements | `zenith-sandbox` · `cpu_benchmark` | Set `ZENITH_BENCH_OUTPUT` to a CSV path or use [benchmark-cpu.ps1](../scripts/benchmark-cpu.ps1) |
+
+### Material and scene checks
+
+Run from the workspace root with Vulkan validation, Slang, ray tracing and the assets for the [retained scenes](cli.md#path-tracing). These checks cover the grid, directional light and IBL, white furnace energy, CLI replay, scene switching and lower-level shading tests including ClearCoat and Hair.
+
+```powershell
+cargo test --locked -p zenith-sandbox --example path_tracing -- --include-ignored --test-threads=1
+cargo test --locked -p zenith-sandbox --example world -- --include-ignored --test-threads=1
+cargo test --locked -p zenith-renderer --lib bxdf_tests:: -- --include-ignored --test-threads=1
+```
 
 ## Full regression
 

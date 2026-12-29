@@ -1,8 +1,8 @@
 #[path = "support/bmp.rs"]
 mod bmp;
 
-#[path = "support/pbr_scene.rs"]
-mod pbr_scene;
+#[path = "support/materials.rs"]
+mod materials;
 
 #[path = "support/pbr_benchmark.rs"]
 mod pbr_benchmark;
@@ -16,9 +16,9 @@ use zenith::{
         log,
         math::Degree,
     },
-    renderer::{DebugMode, WorldRenderer},
+    renderer::{analyze::ImageReadback, DebugMode, WorldRenderer},
     rendergraph::{RenderGraphBuilder, ResourceCache},
-    rhi::{vk, Access, Descriptors, Gpu, Instance, MemoryDomain, TextureDesc},
+    rhi::{vk, Descriptors, Gpu, Instance, TextureDesc},
 };
 
 fn main() -> Result<()> {
@@ -33,8 +33,8 @@ fn main() -> Result<()> {
     let model = match (cerberus, closeup) {
         (true, true) => "cerberus-closeup",
         (true, false) => "cerberus",
-        (false, true) => "sphere-closeup",
-        (false, false) => "spheres",
+        (false, true) => "materials-lit-closeup",
+        (false, false) => "materials-lit",
     };
     let (width, height) = (3840, 2160);
     let instance = Instance::new(&[], true)?;
@@ -55,11 +55,15 @@ fn main() -> Result<()> {
             .cache_dir(std::env::var_os("ZENITH_ASSET_CACHE").unwrap_or_else(|| "asset".into()))
             .with_builtin_assets()
             .build()?;
-        let sky = assets.load_blocking::<CpuTexture>("texture/minedump_flats_4k.hdr")?;
+        let sky = if cerberus {
+            assets.load_blocking::<CpuTexture>("texture/minedump_flats_4k.hdr")?
+        } else {
+            materials::studio(&assets)
+        };
         let mut scene = if cerberus {
             assets.load_blocking::<Scene>("mesh/cerberus/scene.gltf")?
         } else {
-            pbr_scene::spheres(&assets)
+            materials::lit(&assets)
         };
         if cerberus && !closeup {
             let mut oriented = (*scene.get().unwrap()).clone();
@@ -84,8 +88,13 @@ fn main() -> Result<()> {
             }
             scene = assets.add(oriented);
         }
-        let mut camera = Camera::new(Degree::from(60.0), width as f32 / height as f32, NEAR_PLANE);
-        let mut position = Vec3::new(0.0, -14.0, 0.0);
+        let aspect = width as f32 / height as f32;
+        let mut camera = if cerberus || closeup {
+            Camera::new(Degree::from(60.0), aspect, NEAR_PLANE)
+        } else {
+            materials::camera(aspect)
+        };
+        let mut position = camera.position();
         if closeup {
             position = Vec3::new(-5.25, -1.9, -2.1);
         }
@@ -117,6 +126,9 @@ fn main() -> Result<()> {
             std::iter::once(&mut camera),
         );
         let mut renderer = WorldRenderer::new(&gpu, &descriptors, width, height)?;
+        if !cerberus {
+            materials::set_standard(&mut renderer)?;
+        }
         renderer.set_skybox(&gpu, &descriptors, &sky)?;
         renderer.add_scene(&gpu, &descriptors, &scene)?;
         let mut cache = ResourceCache::default();
@@ -204,52 +216,18 @@ fn main() -> Result<()> {
                     &directory.join(format!("{model}-{label}.csv")),
                 )?;
             }
-            let readback = gpu.allocate(u64::from(width * height * 4), MemoryDomain::Readback)?;
             let mut builder = RenderGraphBuilder::new(&gpu, &descriptors, &mut cache)?;
             let mut desc = TextureDesc::color(width, height, vk::Format::R8G8B8A8_UNORM);
             desc.usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC;
             let output = builder.create_image(desc)?;
             renderer.render(&mut builder, &camera, output)?;
-            let destination = builder.import_buffer(readback.clone());
-            builder.pass(
-                "readback",
-                vec![
-                    output.read(Access::COPY_READ),
-                    destination.write(Access::COPY_WRITE),
-                ],
-                move |ctx| {
-                    let region = vk::BufferImageCopy::default()
-                        .image_extent(vk::Extent3D {
-                            width,
-                            height,
-                            depth: 1,
-                        })
-                        .image_subresource(
-                            vk::ImageSubresourceLayers::default()
-                                .aspect_mask(vk::ImageAspectFlags::COLOR)
-                                .layer_count(1),
-                        );
-                    unsafe {
-                        ctx.commands.read_image(
-                            &ctx.image(output)?,
-                            &ctx.buffer(destination)?,
-                            &[region],
-                        )
-                    }
-                },
-            )?;
-            builder.pass(
-                "host",
-                vec![destination.read(Access::HOST_READ)],
-                |_| Ok(()),
-            )?;
+            let readback = ImageReadback::record(&mut builder, output)?;
             let (commands, timings) = builder.record_profiled(true)?;
             commands.submit()?.wait(10_000_000_000)?;
             for (pass, milliseconds) in timings.unwrap().read()? {
                 log::info!("{label}: {pass} {milliseconds:.3} ms");
             }
-            let mut pixels = vec![0; (width * height * 4) as usize];
-            readback.read(0, &mut pixels)?;
+            let pixels = readback.bytes()?;
             let path = directory.join(format!("{model}-{label}.bmp"));
             bmp::save_rgba8(&path, width, height, pixels)?;
             log::info!("Saved {}", path.display());

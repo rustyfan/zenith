@@ -1,8 +1,15 @@
+mod export;
+mod metrics;
+mod path_tracing;
 mod present;
 mod readback;
 mod rmse;
 mod snapshot;
 
+pub use export::{save_rgba8, FrameCapture};
+pub use metrics::{ImageMetrics, ImageStatistics, LinearImage};
+pub use path_tracing::{MeasurementPlan, PathTracingAnalysis};
+pub use readback::ImageReadback;
 pub use rmse::rmse;
 pub use snapshot::{Snapshot, SnapshotMetadata};
 
@@ -99,7 +106,7 @@ impl Analyzer {
                     return Ok(());
                 }
                 let [baseline, candidate] = readback.read()?;
-                pair.measurement = Measurement::Ready(rmse(&baseline, &candidate)?);
+                pair.measurement = Measurement::Ready(rmse(baseline.pixels(), candidate.pixels())?);
             }
         }
         self.comparison = Some(pair);

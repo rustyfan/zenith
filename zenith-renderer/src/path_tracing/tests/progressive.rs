@@ -253,6 +253,20 @@ fn progressive_frames_cap_resume_reset_and_survive_discarded_graphs() -> Result<
         assert_eq!(pixels, frozen);
         assert!(!passes.iter().any(|name| name == "path_tracing"));
 
+        for updates in [1, 0, 2, 3, 1, 2, 0, 1] {
+            for _ in 0..updates {
+                renderer.set_lighting(renderer.lighting_settings())?;
+                renderer.set_post_processing(renderer.post_processing_settings())?;
+                renderer.set_render_mode(renderer.render_mode())?;
+                renderer.set_path_tracing(renderer.path_tracing_settings())?;
+            }
+            let (idle, image, passes) = render(&mut renderer, &camera, [8, 8])?;
+            assert_eq!(renderer.path_tracing_spp(), 5, "{updates} UI updates");
+            assert_eq!(pixels, idle);
+            assert!(Arc::ptr_eq(&texture, &image));
+            assert!(!passes.iter().any(|name| name == "path_tracing"));
+        }
+
         let directory = std::path::Path::new("target/shader-reload-progressive")
             .join(std::process::id().to_string());
         std::fs::create_dir_all(&directory)?;

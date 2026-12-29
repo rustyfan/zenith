@@ -1,9 +1,9 @@
 import zenith_bindings;
 import common.view;
-import brdf.brdf;
-import brdf.ibl_sampling;
+import brdf.bxdf;
 import brdf.opaque;
 import raytracing.scene;
+import raytracing.surface_bxdf;
 import raytracing.sampling;
 
 struct Root {
@@ -51,22 +51,29 @@ func path_visibility(RayDesc ray) -> bool {
     return payload.instance_index == 0xffffffff;
 }
 
-func path_integral(float cosine, float roughness) -> float2 {
-    Texture2D<float2> lut = ResourceDescriptorHeap[NonUniformResourceIndex(root.brdf_lut)];
-    SamplerState state = SamplerDescriptorHeap[NonUniformResourceIndex(root.sampler)];
-    return lut.SampleLevel(state, brdf_lut_uv(cosine, roughness), 0.0);
-}
-
-func path_average(float roughness) -> float2 {
-    Texture2D<float2> lut = ResourceDescriptorHeap[NonUniformResourceIndex(root.brdf_average)];
-    SamplerState state = SamplerDescriptorHeap[NonUniformResourceIndex(root.sampler)];
-    return lut.SampleLevel(state, float2(0.5, roughness), 0.0);
-}
-
 func path_environment(float3 direction) -> float3 {
     TextureCube<float4> skybox = ResourceDescriptorHeap[NonUniformResourceIndex(root.skybox)];
     SamplerState state = SamplerDescriptorHeap[NonUniformResourceIndex(root.sampler)];
     return skybox.SampleLevel(state, direction, 0.0).rgb * root.sky_intensity;
+}
+
+struct PathScatter {
+    float3 direct;
+    float3 direction;
+    float3 weight;
+};
+
+func scatter<T : IBxDF>(T bxdf, float3 geometric_normal, bool lit, BxDFSampleInput input) -> PathScatter {
+    PathScatter result = {};
+    if (lit) {
+        result.direct = evaluate_direct(bxdf, root.direction_to_light.xyz, root.light_radiance.xyz);
+    }
+    let sampled = bxdf.sample(input);
+    if (sampled.pdf > 0.0 && dot(geometric_normal, sampled.direction) > 0.0) {
+        result.direction = sampled.direction;
+        result.weight = bxdf.eval(BxDFQuery(sampled.direction)) / sampled.pdf;
+    }
+    return result;
 }
 
 func integrate_path(RayDesc ray, inout uint state) -> float3 {
@@ -78,32 +85,33 @@ func integrate_path(RayDesc ray, inout uint state) -> float3 {
             radiance += throughput * path_environment(ray.Direction);
             break;
         }
-        if (bounce == root.max_bounces) { break; }
         let surface = load_opaque_surface(root.instances, payload.instance_index, payload.primitive_index, payload.barycentrics, ray.Direction);
+        radiance += throughput * surface.emissive;
+        if (bounce == root.max_bounces) { break; }
         let v = -ray.Direction;
-        let nov = dot(surface.normal, v);
-        if (nov <= 0.0) { break; }
-        let roughness = clamp(surface.roughness, MIN_ROUGHNESS, 1.0);
-        let f0 = lerp(float3(0.04), surface.base_color, surface.metallic);
-        var bxdf = OpaqueBxdf.new(surface.normal, v, roughness, f0, (1.0 - surface.metallic) * surface.base_color,
-            path_integral(nov, roughness), path_average(roughness));
-        if (root.multiple_scattering == 0) { bxdf.energy.multiple_scattering = 0.0; }
+        if (dot(surface.normal, v) <= 0.0) { break; }
+        let tables = BrdfTables(root.brdf_lut, root.brdf_average, root.sampler);
+        let base = surface.opaque_bxdf(v, tables, root.multiple_scattering != 0);
         let l = root.direction_to_light.xyz;
-        let nol = dot(surface.normal, l);
         ray.Origin = offset_path_origin(surface.position, surface.geometric_normal, root.ray_bias);
         ray.TMin = 0.0;
-        if (nol > 0.0 && dot(surface.geometric_normal, l) > 0.0 && any(root.light_radiance.xyz > 0.0)) {
+        bool lit = false;
+        if (dot(surface.normal, l) > 0.0 && dot(surface.geometric_normal, l) > 0.0 && any(root.light_radiance.xyz > 0.0)) {
             ray.Direction = l;
-            if (path_visibility(ray)) {
-                radiance += throughput * bxdf.eval(l, path_integral(nol, roughness)) * root.light_radiance.xyz * nol;
-            }
+            lit = path_visibility(ray);
         }
-        let sampled = bxdf.sample(path_random3(state));
-        if (sampled.pdf <= 0.0 || dot(surface.geometric_normal, sampled.direction) <= 0.0) { break; }
-        let cosine = dot(surface.normal, sampled.direction);
-        throughput *= bxdf.eval(sampled.direction, path_integral(cosine, roughness)) * cosine / sampled.pdf;
+        let u = path_random3(state);
+        let input = BxDFSampleInput(u.xy, u.z);
+        PathScatter step;
+        if (surface.coat_weight > 0.0) {
+            step = scatter(surface.coated_bxdf(base), surface.geometric_normal, lit, input);
+        } else {
+            step = scatter(base, surface.geometric_normal, lit, input);
+        }
+        radiance += throughput * step.direct;
+        throughput *= step.weight;
         if (!all(isfinite(throughput)) || !any(throughput > 0.0)) { break; }
-        ray.Direction = sampled.direction;
+        ray.Direction = step.direction;
     }
     return radiance;
 }

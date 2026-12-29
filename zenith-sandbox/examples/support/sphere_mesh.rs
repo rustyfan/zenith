@@ -4,6 +4,8 @@ use zenith::asset::{
     AssetServer,
 };
 
+pub const RADIUS: f32 = 0.85;
+
 pub fn sphere_mesh(assets: &AssetServer) -> zenith::asset::Handle<Mesh> {
     let (rows, columns) = (32, 64);
     let mut vertices = Vec::new();
@@ -17,7 +19,7 @@ pub fn sphere_mesh(assets: &AssetServer) -> zenith::asset::Handle<Mesh> {
                 theta.cos(),
             );
             vertices.push(Vertex {
-                position: (n * 0.85).to_array(),
+                position: (n * RADIUS).to_array(),
                 normal: n.to_array(),
                 tex_coord: [column as f32 / columns as f32, row as f32 / rows as f32],
                 tangent: [-phi.sin(), phi.cos(), 0.0, -1.0],

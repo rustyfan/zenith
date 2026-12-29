@@ -8,7 +8,7 @@ const SPECULAR_SIZE: u32 = 128;
 const SH_BYTES: u64 = 7 * 16;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[derive(Clone, Copy)]
 pub(crate) struct IblResources {

@@ -1,70 +1,87 @@
+import zenith_bindings;
 import brdf.brdf;
+import brdf.bxdf;
 import brdf.ibl_sampling;
-import common.math_constants;
+import brdf.surface_sampling;
 
-struct BxdfSample {
-    float3 direction;
-    float pdf;
+struct BrdfTables {
+    tex directional;
+    tex average;
+    sampler linear_sampler;
+
+    func integral(float cosine, float roughness) -> float2 {
+        Texture2D<float2> lut = ResourceDescriptorHeap[NonUniformResourceIndex(directional)];
+        SamplerState state = SamplerDescriptorHeap[NonUniformResourceIndex(linear_sampler)];
+        return lut.SampleLevel(state, brdf_lut_uv(cosine, roughness), 0.0);
+    }
+
+    func hemispherical(float roughness) -> float2 {
+        Texture2D<float2> lut = ResourceDescriptorHeap[NonUniformResourceIndex(average)];
+        SamplerState state = SamplerDescriptorHeap[NonUniformResourceIndex(linear_sampler)];
+        return lut.SampleLevel(state, float2(0.5, roughness), 0.0);
+    }
 };
 
-struct OpaqueBxdf {
+struct OpaqueInput {
+    float3 n;
+    float3 v;
+    float3 base_color;
+    float metallic;
+    float roughness;
+    float3 dielectric_f0;
+    float specular_weight;
+};
+
+struct OpaqueBxDF : IBxDF {
     float3 n;
     float3 v;
     float roughness;
     float3 f0;
     MicrofacetEnergy energy;
+    BrdfTables tables;
 
-    static func new(float3 n, float3 v, float roughness, float3 f0, float3 diffuse_color,
-        float2 directional, float2 average) -> OpaqueBxdf {
-        OpaqueBxdf bxdf;
-        bxdf.n = n;
-        bxdf.v = v;
-        bxdf.roughness = clamp(roughness, MIN_ROUGHNESS, 1.0);
-        bxdf.f0 = f0;
-        bxdf.energy = MicrofacetEnergy.new(f0, diffuse_color, directional, average);
-        return bxdf;
+    static func new(OpaqueInput surface, BrdfTables tables, bool multiple_scattering, bool furnace = false) -> OpaqueBxDF {
+        let roughness = clamp(surface.roughness, MIN_ROUGHNESS, 1.0);
+        let metallic = saturate(surface.metallic);
+        let color = furnace ? float3(1.0) : surface.base_color;
+        let f0 = lerp(surface.dielectric_f0, color, metallic);
+        let f90 = lerp(surface.specular_weight, 1.0, metallic);
+        let diffuse = furnace ? float3(1.0) : (1.0 - metallic) * color;
+        let view = tables.integral(saturate(dot(surface.n, surface.v)), roughness);
+        let average = tables.hemispherical(roughness);
+        var energy = MicrofacetEnergy.new(f0, diffuse, view, average, f90);
+        if (!multiple_scattering) { energy.multiple_scattering = 0.0; }
+        return OpaqueBxDF(surface.n, surface.v, roughness, f0, energy, tables);
     }
 
-    func eval(float3 l, float2 light_integral) -> float3 {
-        return evaluate_microfacet_brdf(n, v, l, roughness * roughness, f0, energy, light_integral);
+    func eval(BxDFQuery query) -> float3 {
+        let nol = saturate(dot(n, query.wi));
+        if (nol <= 0.0) { return 0.0; }
+        let light = tables.integral(nol, roughness);
+        return evaluate_microfacet_brdf(n, v, query.wi, roughness * roughness, f0, energy, light) * nol;
     }
 
-    func diffuse_pdf(float3 l) -> float {
-        return dot(n, v) > 0.0 ? saturate(dot(n, l)) * ONE_OVER_PI : 0.0;
+    func sampling_weights() -> float2 {
+        let y = float3(0.2126, 0.7152, 0.0722);
+        // The broad multiple-scattering term shares the cosine proposal.
+        return max(float2(dot(energy.diffuse + energy.multiple_scattering, y),
+                          dot(energy.single_scattering, y)), 0.0);
     }
 
-    func specular_pdf(float3 l) -> float {
-        if (dot(n, v) <= 0.0 || dot(n, l) <= 0.0 || dot(l + v, l + v) <= 1e-8) { return 0.0; }
-        let h = normalize(l + v);
-        let noh = dot(n, h);
-        let voh = dot(v, h);
-        if (noh <= 0.0 || voh <= 0.0) { return 0.0; }
-        let alpha = roughness * roughness;
-        return ndf_ggx(n, h, alpha * alpha) * noh / (4.0 * voh);
+    func reflection() -> GgxReflection {
+        return GgxReflection(n, roughness * roughness);
     }
 
-    func pdf(float3 l) -> float {
-        return 0.5 * (diffuse_pdf(l) + specular_pdf(l));
+    func mixture() -> SurfaceMixture {
+        let ggx = reflection();
+        return SurfaceMixture(ggx, ggx, float3(sampling_weights(), 0.0));
     }
 
-    func sample(float3 u) -> BxdfSample {
-        BxdfSample result;
-        result.direction = 0.0;
-        result.pdf = 0.0;
-        if (dot(n, v) <= 0.0) { return result; }
-        let basis = build_orthonormal_basis(n);
-        float3 l;
-        if (u.z < 0.5) {
-            let radius = sqrt(u.y);
-            let phi = 2.0 * PI * u.x;
-            l = mul(basis, float3(radius * cos(phi), radius * sin(phi), sqrt(1.0 - u.y)));
-        } else {
-            let h = mul(basis, sample_ggx(u.xy, roughness * roughness));
-            if (dot(v, h) <= 0.0) { return result; }
-            l = reflect(-v, h);
-        }
-        result.pdf = pdf(l);
-        if (result.pdf > 0.0) { result.direction = l; }
-        return result;
+    func sample(BxDFSampleInput input) -> BxDFSample {
+        return mixture().sample(v, input);
+    }
+
+    func pdf(BxDFQuery query) -> float {
+        return mixture().pdf(v, query.wi);
     }
 };

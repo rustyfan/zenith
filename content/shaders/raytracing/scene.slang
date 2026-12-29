@@ -22,6 +22,16 @@ struct RayTracingInstance {
     float roughness;
     float tangent_sign;
     uint padding;
+    float3 specular_color;
+    float specular_weight;
+    float3 emissive;
+    tex emissive_texture;
+    float coat_weight;
+    float coat_roughness;
+    float coat_normal_scale;
+    tex coat_texture;
+    tex coat_roughness_texture;
+    tex coat_normal_texture;
 };
 
 struct PathTracingSurface {
@@ -32,6 +42,12 @@ struct PathTracingSurface {
     float3 base_color;
     float metallic;
     float roughness;
+    float3 dielectric_f0;
+    float specular_weight;
+    float3 emissive;
+    float3 coat_normal;
+    float coat_weight;
+    float coat_roughness;
 };
 
 func sample_material_texture(tex image_index, sampler sampler_index, float2 uv) -> float4 {
@@ -74,7 +90,22 @@ func load_opaque_surface(RayTracingInstance* instances, uint instance_index, uin
     }
     surface.metallic = saturate(surface.metallic);
     surface.roughness = saturate(surface.roughness);
-    if (instance.normal_texture != 0xffffffff && a.tangent.w != 0.0 && b.tangent.w != 0.0 && c.tangent.w != 0.0) {
+    surface.dielectric_f0 = instance.specular_color;
+    surface.specular_weight = instance.specular_weight;
+    surface.emissive = instance.emissive;
+    if (instance.emissive_texture != 0xffffffff) {
+        surface.emissive *= sample_material_texture(instance.emissive_texture, instance.sampler, surface.uv).rgb;
+    }
+    surface.coat_normal = surface.normal;
+    surface.coat_weight = instance.coat_weight;
+    surface.coat_roughness = instance.coat_roughness;
+    if (instance.coat_texture != 0xffffffff) {
+        surface.coat_weight *= sample_material_texture(instance.coat_texture, instance.sampler, surface.uv).r;
+    }
+    if (instance.coat_roughness_texture != 0xffffffff) {
+        surface.coat_roughness *= sample_material_texture(instance.coat_roughness_texture, instance.sampler, surface.uv).g;
+    }
+    if ((instance.normal_texture != 0xffffffff || instance.coat_normal_texture != 0xffffffff) && a.tangent.w != 0.0 && b.tangent.w != 0.0 && c.tangent.w != 0.0) {
         var tangent = normalize(mul(instance.model, float4(a.tangent.xyz, 0.0)).xyz) * weights.x
             + normalize(mul(instance.model, float4(b.tangent.xyz, 0.0)).xyz) * weights.y
             + normalize(mul(instance.model, float4(c.tangent.xyz, 0.0)).xyz) * weights.z;
@@ -83,12 +114,20 @@ func load_opaque_surface(RayTracingInstance* instances, uint instance_index, uin
             tangent = normalize(tangent);
             let handedness = (a.tangent.w * weights.x + b.tangent.w * weights.y + c.tangent.w * weights.z) * instance.tangent_sign;
             let bitangent = cross(surface.normal, tangent) * handedness;
-            let normal_ts = decode_normal_rg(sample_material_texture(instance.normal_texture, instance.sampler, surface.uv).xy);
-            surface.normal = normalize(tangent * normal_ts.x + bitangent * normal_ts.y + surface.normal * normal_ts.z);
+            if (instance.coat_normal_texture != 0xffffffff) {
+                var coat_ts = decode_normal_rg(sample_material_texture(instance.coat_normal_texture, instance.sampler, surface.uv).xy);
+                coat_ts.xy *= instance.coat_normal_scale;
+                surface.coat_normal = normalize(tangent * coat_ts.x + bitangent * coat_ts.y + surface.normal * coat_ts.z);
+            }
+            if (instance.normal_texture != 0xffffffff) {
+                let normal_ts = decode_normal_rg(sample_material_texture(instance.normal_texture, instance.sampler, surface.uv).xy);
+                surface.normal = normalize(tangent * normal_ts.x + bitangent * normal_ts.y + surface.normal * normal_ts.z);
+            }
         }
     }
     if (dot(surface.normal, surface.geometric_normal) < 0.0) {
         surface.normal = -surface.normal;
     }
+    if (dot(surface.coat_normal, surface.geometric_normal) < 0.0) { surface.coat_normal = -surface.coat_normal; }
     return surface;
 }

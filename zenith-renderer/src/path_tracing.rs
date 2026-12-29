@@ -1,10 +1,10 @@
 use crate::gpu_assets::Geometry;
 use crate::{ibl::IblResources, lighting::LightingSettings, world::GpuViewData};
-use anyhow::{Result, ensure};
+use anyhow::{ensure, Result};
 use bytemuck::{Pod, Zeroable};
 use std::sync::{
-    Arc, Weak,
     atomic::{AtomicU32, Ordering},
+    Arc, Weak,
 };
 use zenith_rendergraph::{ImageId, RenderGraphBuilder};
 use zenith_rhi::*;
@@ -65,7 +65,7 @@ impl Default for PathTracingBatch {
 }
 
 impl PathTracingBatch {
-    pub(crate) fn validate(self) -> Result<()> {
+    pub fn validate(self) -> Result<()> {
         ensure!(
             self.sample_count > 0
                 && self
@@ -427,11 +427,21 @@ pub(crate) struct GpuPathTracingInstance {
     pub roughness: f32,
     pub tangent_sign: f32,
     pub padding: u32,
+    pub specular_color: [f32; 3],
+    pub specular_weight: f32,
+    pub emissive: [f32; 3],
+    pub emissive_texture: u32,
+    pub coat_weight: f32,
+    pub coat_roughness: f32,
+    pub coat_normal_scale: f32,
+    pub coat_texture: u32,
+    pub coat_roughness_texture: u32,
+    pub coat_normal_texture: u32,
 }
 
 pub(crate) struct PathTracingInstance {
     pub geometry: Arc<Geometry>,
-    pub textures: [Option<Arc<ImageBinding>>; 3],
+    pub textures: [Option<Arc<ImageBinding>>; 7],
     pub data: GpuPathTracingInstance,
 }
 
@@ -443,6 +453,9 @@ pub struct PathTracingScene {
 }
 
 impl PathTracingScene {
+    pub(crate) fn instances(&self) -> &[PathTracingInstance] {
+        &self.instances
+    }
     pub(crate) fn new(
         gpu: &Arc<Gpu>,
         instances: Vec<PathTracingInstance>,

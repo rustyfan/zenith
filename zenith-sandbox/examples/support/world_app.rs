@@ -1,5 +1,5 @@
-#[path = "pbr_scene.rs"]
-mod pbr_scene;
+#[path = "materials.rs"]
+mod materials;
 
 #[path = "path_tracing_scene.rs"]
 mod path_tracing_scene;
@@ -14,7 +14,9 @@ pub use ui::InteractiveWorld;
 #[path = "world_tests.rs"]
 mod tests;
 
+#[cfg(test)]
 use glam::Vec3;
+use path_tracing_scene::{frame_cerberus, ExampleScene, HDR_MAP};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::event::{DeviceEvent, WindowEvent};
@@ -23,10 +25,9 @@ use winit::window::Window;
 
 use zenith::asset::mesh::{Mesh, Scene};
 use zenith::asset::{texture::Texture, AssetServer, CpuRetention, FileSource, Handle};
-use zenith::core::camera::{Camera, CameraController, NEAR_PLANE};
+use zenith::core::camera::{Camera, CameraController};
 use zenith::core::input::InputActionMapper;
 use zenith::core::log;
-use zenith::core::math::Degree;
 #[cfg(test)]
 use zenith::renderer::RenderMode;
 use zenith::renderer::{DebugMode, SceneStatus, WorldRenderer};
@@ -34,20 +35,10 @@ use zenith::rendergraph::RenderGraphBuilder;
 use zenith::rhi::{Descriptors, Gpu};
 use zenith::{App, Args, RenderContext, RenderableApp};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ExampleScene {
-    Cerberus,
-    Spheres,
-    WhiteFurnace,
-    ColoredRoom,
-    LivingRoom2,
-}
-
 impl ExampleScene {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 4] = [
         Self::Cerberus,
-        Self::Spheres,
-        Self::WhiteFurnace,
+        Self::Materials,
         Self::ColoredRoom,
         Self::LivingRoom2,
     ];
@@ -55,35 +46,28 @@ impl ExampleScene {
     fn label(self) -> &'static str {
         match self {
             Self::Cerberus => "Cerberus",
-            Self::Spheres => "Material spheres",
-            Self::WhiteFurnace => "White furnace",
+            Self::Materials => "Materials · Lit",
             Self::ColoredRoom => "Colored room",
             Self::LivingRoom2 => "Living Room 2",
         }
     }
 }
 
-fn living_room_camera(aspect: f32) -> Camera {
-    let mut camera = Camera::new(Degree::new(91.0), aspect, NEAR_PLANE);
-    camera.set_position(Vec3::new(2.25009, -6.17872, 1.31171));
-    camera.look_at(Vec3::new(1.8156, -5.27823, 1.27508));
-    camera
-}
-
 pub struct WorldApp {
     world_renderer: Option<WorldRenderer>,
     input: InputActionMapper,
-    cameras: [Camera; 5],
+    cameras: [Camera; ExampleScene::ALL.len()],
+    aspect: f32,
     controller: CameraController,
     assets: AssetServer,
     skybox: Handle<Texture>,
-    validation_skybox: Handle<Texture>,
-    white_skybox: Handle<Texture>,
+    room_skybox: Handle<Texture>,
+    studio: Handle<Texture>,
     first_frame_rendered: bool,
     model_requested: bool,
     model_to_frame: Option<Handle<Scene>>,
     model_index: Option<usize>,
-    scene_indices: [Option<usize>; 5],
+    scene_indices: [Option<usize>; ExampleScene::ALL.len()],
     scene: ExampleScene,
     debug_mode: DebugMode,
 }
@@ -102,34 +86,24 @@ impl WorldApp {
         }
         self.request_scene(scene)?;
         let renderer = self.world_renderer.as_mut().unwrap();
+        // The first accumulated sample of the standard scene must use its own IBL.
+        match scene {
+            ExampleScene::Materials => renderer.set_skybox_blocking(&self.studio)?,
+            ExampleScene::Cerberus | ExampleScene::LivingRoom2 => {
+                renderer.queue_skybox(&self.skybox)
+            }
+            ExampleScene::ColoredRoom => renderer.queue_skybox(&self.room_skybox),
+        }
         for option in ExampleScene::ALL {
             if let Some(index) = self.scene_indices[option as usize] {
                 renderer.set_scene_visible(index, option == scene)?;
             }
         }
-        let skybox = match scene {
-            ExampleScene::Cerberus | ExampleScene::LivingRoom2 => &self.skybox,
-            ExampleScene::WhiteFurnace => &self.white_skybox,
-            _ => &self.validation_skybox,
-        };
-        renderer.queue_skybox(skybox);
-        let mut lighting = renderer.lighting_settings();
-        lighting.directional.direction_to_light = Vec3::new(0.5, -0.5, 1.0);
-        lighting.directional.intensity = 1.0;
-        lighting.sky_intensity = 1.0;
-        match scene {
-            ExampleScene::WhiteFurnace => {
-                lighting.directional.intensity = 0.0;
-                lighting.multiple_scattering = true;
-            }
-            ExampleScene::ColoredRoom => {
-                lighting.directional.direction_to_light = Vec3::new(-0.3, -0.8, 1.0);
-                lighting.directional.intensity = 2.0;
-                lighting.sky_intensity = 0.5;
-            }
-            _ => {}
+        scene.set_lighting(renderer)?;
+        if scene == ExampleScene::Materials {
+            self.debug_mode = DebugMode::empty();
+            renderer.set_debug_mode(self.debug_mode);
         }
-        renderer.set_lighting(lighting)?;
         renderer.reset_path_tracing();
         self.scene = scene;
         self.controller
@@ -142,21 +116,30 @@ impl WorldApp {
         Ok(())
     }
 
+    fn reset_materials(&mut self) -> anyhow::Result<()> {
+        let renderer = self.world_renderer.as_mut().unwrap();
+        self.cameras[ExampleScene::Materials as usize] = materials::camera(self.aspect);
+        self.debug_mode = DebugMode::empty();
+        renderer.set_debug_mode(self.debug_mode);
+        materials::set_standard(renderer)?;
+        let mut settings = renderer.path_tracing_settings();
+        settings.max_bounces = 8;
+        renderer.set_path_tracing(settings)?;
+        renderer.reset_path_tracing();
+        Ok(())
+    }
+
     fn request_scene(&mut self, scene: ExampleScene) -> anyhow::Result<()> {
         if self.scene_indices[scene as usize].is_some() {
             return Ok(());
         }
-        let handle = match scene {
-            ExampleScene::Cerberus => self.assets.load::<Scene>("mesh/cerberus/scene.gltf")?,
-            ExampleScene::LivingRoom2 => self
-                .assets
-                .load::<Scene>("mesh/living-room-2/living-room-2.gltf")?,
-            ExampleScene::Spheres => pbr_scene::spheres(&self.assets),
-            ExampleScene::WhiteFurnace => path_tracing_scene::white_furnace(&self.assets),
-            ExampleScene::ColoredRoom => path_tracing_scene::room(&self.assets),
-        };
+        let handle = scene.load(&self.assets)?;
         let renderer = self.world_renderer.as_mut().unwrap();
-        let index = renderer.queue_scene(&handle);
+        let index = if scene == ExampleScene::Materials {
+            renderer.add_scene_blocking(&handle)?
+        } else {
+            renderer.queue_scene(&handle)
+        };
         renderer.set_scene_visible(index, self.scene == scene)?;
         self.scene_indices[scene as usize] = Some(index);
         if scene == ExampleScene::Cerberus {
@@ -180,28 +163,28 @@ impl App for WorldApp {
             .cpu_retention::<Mesh>(CpuRetention::ReleaseAfterUpload)
             .cpu_retention::<Texture>(CpuRetention::ReleaseAfterUpload)
             .build()?;
-        let skybox = assets.load::<Texture>("texture/minedump_flats_4k.hdr")?;
+        let skybox = assets.load::<Texture>(HDR_MAP)?;
         let generated_assets = AssetServer::builder().build()?;
-        let validation_skybox = path_tracing_scene::environment(&generated_assets, false);
-        let white_skybox = path_tracing_scene::environment(&generated_assets, true);
+        let room_skybox = path_tracing_scene::room_environment(&generated_assets);
         let mut controller = CameraController::new(0.3);
         controller.set_move_speed(5.0);
         Ok(Self {
             world_renderer: None,
             input: InputActionMapper::new(),
-            cameras: std::array::from_fn(|_| Camera::default()),
+            cameras: ExampleScene::ALL.map(|scene| scene.camera(16.0 / 9.0)),
+            aspect: 16.0 / 9.0,
             controller,
             first_frame_rendered: false,
             model_requested: false,
             model_to_frame: None,
             model_index: None,
-            scene_indices: [None; 5],
+            scene_indices: [None; ExampleScene::ALL.len()],
             scene: ExampleScene::LivingRoom2,
             debug_mode: DebugMode::empty(),
             assets,
             skybox,
-            validation_skybox,
-            white_skybox,
+            room_skybox,
+            studio: materials::studio(&generated_assets),
         })
     }
 
@@ -356,26 +339,8 @@ impl RenderableApp for WorldApp {
         } else {
             (size.width as f32) / (size.height as f32)
         };
-        let mut camera = Camera::new(Degree::from(90.0), aspect, NEAR_PLANE);
-        camera.set_position(Vec3::new(0.0, -90.0, 0.0));
-        self.cameras[ExampleScene::Cerberus as usize] = camera;
-        self.cameras[ExampleScene::LivingRoom2 as usize] = living_room_camera(aspect);
-        let distance = 6.1f32.max(2.95 * aspect) / 30.0f32.to_radians().tan() * 1.15;
-        for scene in [
-            ExampleScene::Spheres,
-            ExampleScene::WhiteFurnace,
-            ExampleScene::ColoredRoom,
-        ] {
-            let mut camera = Camera::new(Degree::from(60.0), aspect, NEAR_PLANE);
-            camera.set_position(if scene == ExampleScene::ColoredRoom {
-                Vec3::new(0.0, -8.0, 1.2)
-            } else {
-                Vec3::new(0.0, -distance, 0.0)
-            });
-            self.cameras[scene as usize] = camera;
-        }
-        self.controller
-            .update_cameras(0.0, 0.0, 0.0, 0.0, self.cameras.iter_mut());
+        self.aspect = aspect;
+        self.cameras = ExampleScene::ALL.map(|scene| scene.camera(aspect));
 
         let skybox = &self.skybox;
         let renderer_start = Instant::now();
@@ -409,8 +374,14 @@ impl RenderableApp for WorldApp {
         if width == 0 || height == 0 {
             return;
         }
+        let standard = &mut self.cameras[ExampleScene::Materials as usize];
+        let aspect = width as f32 / height as f32;
+        if standard.position() == materials::camera(self.aspect).position() {
+            standard.set_position(materials::camera(aspect).position());
+        }
+        self.aspect = aspect;
         for camera in &mut self.cameras {
-            camera.set_aspect_ratio(width as f32 / height as f32);
+            camera.set_aspect_ratio(aspect);
         }
         self.world_renderer.as_mut().unwrap().resize(width, height);
     }
@@ -432,38 +403,8 @@ impl WorldApp {
     fn frame_model(&mut self) {
         if let Some(handle) = &self.model_to_frame {
             let camera = &mut self.cameras[ExampleScene::Cerberus as usize];
-            let framed = handle.with_snapshot(|scene| {
-                let Some(scene) = scene else {
-                    return false;
-                };
-                let mut minimum = Vec3::splat(f32::INFINITY);
-                let mut maximum = Vec3::splat(f32::NEG_INFINITY);
-                for instance in &scene.instances {
-                    let Some(mesh) = instance.mesh.get() else {
-                        return false;
-                    };
-                    let transform = glam::Mat4::from_cols_array(&instance.transform);
-                    for vertex in &mesh.vertices {
-                        let position =
-                            transform.transform_point3(Vec3::from_array(vertex.position));
-                        minimum = minimum.min(position);
-                        maximum = maximum.max(position);
-                    }
-                }
-                if minimum.is_finite() && maximum.is_finite() {
-                    let center = (minimum + maximum) * 0.5;
-                    let distance = (maximum - minimum).length().max(1.0) * 1.25;
-                    camera.set_position(center - Vec3::Y * distance);
-                    self.controller.update_cameras(
-                        0.0,
-                        0.0,
-                        0.0,
-                        0.0,
-                        std::iter::once(&mut *camera),
-                    );
-                }
-                true
-            });
+            let framed = handle
+                .with_snapshot(|scene| scene.is_some_and(|scene| frame_cerberus(&scene, camera)));
             if framed || handle.last_error().is_some() {
                 self.model_to_frame = None;
             }

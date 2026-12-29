@@ -1,68 +1,29 @@
-#[path = "support/bmp.rs"]
-mod bmp;
+#[path = "support/path_tracing_cli.rs"]
+mod cli;
 
-#[path = "support/pbr_scene.rs"]
-mod pbr_scene;
+#[path = "support/materials.rs"]
+mod materials;
 
 #[path = "support/path_tracing_scene.rs"]
 mod path_tracing_scene;
 
-use path_tracing_scene::{environment, room, white_furnace};
+use path_tracing_scene::{room_environment, ExampleScene};
 
 use anyhow::{ensure, Result};
-use glam::{Mat4, Vec3};
-use std::{io::Write, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 use zenith::{
     asset::AssetServer,
-    core::{
-        camera::{Camera, CameraController},
-        log,
-        math::Degree,
+    core::{camera::Camera, log},
+    renderer::{
+        analyze::{rmse, FrameCapture},
+        PathTracingSettings, RenderMode, WorldRenderer,
     },
-    renderer::{analyze::rmse, PathTracingSettings, RenderMode, WorldRenderer},
-    rendergraph::{ImageId, RenderGraphBuilder, ResourceCache},
-    rhi::{vk, Access, Descriptors, Gpu, Instance, Memory, MemoryDomain, TextureDesc},
+    rendergraph::{RenderGraphBuilder, ResourceCache},
+    rhi::{Descriptors, Gpu},
 };
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 180;
-
-fn readback(
-    builder: &mut RenderGraphBuilder<'_>,
-    image: ImageId,
-    memory: Arc<Memory>,
-) -> Result<()> {
-    let destination = builder.import_buffer(memory);
-    builder.pass(
-        "capture",
-        vec![
-            image.read(Access::COPY_READ),
-            destination.write(Access::COPY_WRITE),
-        ],
-        move |ctx| {
-            let region = vk::BufferImageCopy::default()
-                .image_extent(vk::Extent3D {
-                    width: WIDTH,
-                    height: HEIGHT,
-                    depth: 1,
-                })
-                .image_subresource(
-                    vk::ImageSubresourceLayers::default()
-                        .aspect_mask(vk::ImageAspectFlags::COLOR)
-                        .layer_count(1),
-                );
-            unsafe {
-                ctx.commands
-                    .read_image(&ctx.image(image)?, &ctx.buffer(destination)?, &[region])
-            }
-        },
-    )?;
-    builder.pass(
-        "host",
-        vec![destination.read(Access::HOST_READ)],
-        |_| Ok(()),
-    )
-}
 
 fn capture(
     renderer: &mut WorldRenderer,
@@ -83,10 +44,9 @@ fn capture(
         }
     }
     ensure!(renderer.path_tracing_spp() == target, "incorrect final SPP");
-    let hdr = gpu.allocate(u64::from(WIDTH * HEIGHT) * 16, MemoryDomain::Readback)?;
     let mut graph = RenderGraphBuilder::new(gpu, descriptors, cache)?;
     let image = renderer.render_hdr(&mut graph, camera, WIDTH, HEIGHT)?;
-    readback(&mut graph, image, hdr.clone())?;
+    let captured = FrameCapture::record(&mut graph, renderer, image)?;
     let (commands, timings) = graph.record_profiled(true)?;
     commands.submit()?.wait(60_000_000_000)?;
     ensure!(
@@ -97,47 +57,7 @@ fn capture(
             .any(|(name, _)| name == "path_tracing"),
         "completed image continued tracing"
     );
-    let mut bytes = vec![0; (WIDTH * HEIGHT * 16) as usize];
-    hdr.read(0, &mut bytes)?;
-    let pixels: Vec<[f32; 3]> = bytes
-        .chunks_exact(16)
-        .map(|pixel| {
-            std::array::from_fn(|c| f32::from_le_bytes(pixel[c * 4..c * 4 + 4].try_into().unwrap()))
-        })
-        .collect();
-    ensure!(
-        pixels.iter().flatten().all(|v| v.is_finite() && *v >= 0.0),
-        "negative or nonfinite radiance"
-    );
-    let mut pfm = std::io::BufWriter::new(std::fs::File::create(
-        directory.join(format!("{name}.pfm")),
-    )?);
-    write!(pfm, "PF\n{WIDTH} {HEIGHT}\n-1.0\n")?;
-    for row in pixels.chunks_exact(WIDTH as usize).rev() {
-        for pixel in row {
-            for value in pixel {
-                pfm.write_all(&value.to_le_bytes())?;
-            }
-        }
-    }
-    pfm.flush()?;
-
-    let ldr = gpu.allocate(u64::from(WIDTH * HEIGHT) * 4, MemoryDomain::Readback)?;
-    let mut graph = RenderGraphBuilder::new(gpu, descriptors, cache)?;
-    let mut desc = TextureDesc::color(WIDTH, HEIGHT, vk::Format::R8G8B8A8_UNORM);
-    desc.usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC;
-    let output = graph.create_image(desc)?;
-    renderer.render(&mut graph, camera, output)?;
-    readback(&mut graph, output, ldr.clone())?;
-    graph.record()?.submit()?.wait(60_000_000_000)?;
-    let mut pixels_ldr = vec![0; (WIDTH * HEIGHT * 4) as usize];
-    ldr.read(0, &mut pixels_ldr)?;
-    bmp::save_rgba8(
-        &directory.join(format!("{name}.bmp")),
-        WIDTH,
-        HEIGHT,
-        pixels_ldr,
-    )?;
+    let pixels = captured.save(&directory.join(name))?.into_pixels();
     log::info!("Saved {name}, {target} SPP");
     Ok(pixels)
 }
@@ -152,146 +72,64 @@ fn mean(pixels: &[[f32; 3]]) -> f64 {
 }
 
 fn main() -> Result<()> {
-    log::initialize(log::LevelFilter::Info)?;
+    cli::run()
+}
+
+fn validate(args: &zenith::Args) -> Result<()> {
     let directory = std::path::PathBuf::from(
         std::env::var_os("ZENITH_PATH_TRACING_DIR")
             .unwrap_or_else(|| "target/path-tracing-validation".into()),
     );
     std::fs::create_dir_all(&directory)?;
-    let instance = Instance::new(&[], true)?;
-    ensure!(
-        instance.validation_enabled(),
-        "reference validation requires Vulkan validation"
-    );
-    let gpu = Gpu::new(
-        instance.clone(),
-        std::env::var("ZENITH_ADAPTER").ok().as_deref(),
-    )?;
-    {
-        let descriptors = Descriptors::new(&gpu, 1024, 64)?;
+    zenith::run_headless(args, true, |gpu| {
+        let descriptors = Descriptors::new(gpu, 1024, 64)?;
         let assets = AssetServer::builder().with_builtin_assets().build()?;
-        let scene = pbr_scene::spheres(&assets);
-        let room = room(&assets);
-        let white = white_furnace(&assets);
-        let sky = environment(&assets, false);
-        let white_sky = environment(&assets, true);
-        let mut camera = Camera::new(Degree::new(60.0), WIDTH as f32 / HEIGHT as f32, 0.1);
-        camera.set_position(Vec3::new(0.0, -14.0, 0.0));
-        let mut controller = CameraController::default();
-        controller.update_cameras(0.0, 0.0, 0.0, 0.0, std::iter::once(&mut camera));
-        let mut renderer = WorldRenderer::new(&gpu, &descriptors, WIDTH, HEIGHT)?;
-        renderer.set_skybox(&gpu, &descriptors, &sky)?;
-        for scene in [&scene, &white, &room] {
-            renderer.add_scene(&gpu, &descriptors, scene)?;
-        }
-        renderer.set_scene_visible(1, false)?;
-        renderer.set_scene_visible(2, false)?;
+        let aspect = WIDTH as f32 / HEIGHT as f32;
+        let camera = ExampleScene::Materials.camera(aspect);
+        let mut renderer = WorldRenderer::new(gpu, &descriptors, WIDTH, HEIGHT)?;
         renderer.set_render_mode(RenderMode::PathTracing)?;
+        let grid = renderer.add_scene_blocking(&ExampleScene::Materials.load(&assets)?)?;
+        renderer.set_skybox_blocking(&materials::studio(&assets))?;
+        ExampleScene::Materials.set_lighting(&mut renderer)?;
         let mut settings = PathTracingSettings {
-            target_spp: 64,
+            target_spp: 16,
             samples_per_frame: 16,
-            max_bounces: 1,
+            max_bounces: 8,
         };
-        renderer.set_path_tracing(settings)?;
-        let mut lighting = renderer.lighting_settings();
-        lighting.sky_intensity = 0.0;
-        renderer.set_lighting(lighting)?;
         let mut cache = ResourceCache::default();
-        capture(
-            &mut renderer,
-            &gpu,
-            &descriptors,
-            &mut cache,
-            &camera,
-            &directory,
-            "spheres-directional",
-        )?;
-        lighting.directional.intensity = 0.0;
-        lighting.sky_intensity = 1.0;
-        renderer.set_lighting(lighting)?;
-        settings.max_bounces = 8;
         let mut snapshots = Vec::new();
         for spp in [16, 128, 512] {
             settings.target_spp = spp;
             renderer.set_path_tracing(settings)?;
             snapshots.push(capture(
                 &mut renderer,
-                &gpu,
+                gpu,
                 &descriptors,
                 &mut cache,
                 &camera,
                 &directory,
-                &format!("spheres-ibl-{spp}spp"),
+                &format!("materials-lit-{spp}spp"),
             )?);
         }
         let coarse = rmse(&snapshots[0], &snapshots[2])?;
         let refined = rmse(&snapshots[1], &snapshots[2])?;
         ensure!(
             refined < coarse * 0.6,
-            "IBL did not converge: 16 SPP {coarse}, 128 SPP {refined}"
+            "Lit did not converge: 16 SPP {coarse}, 128 SPP {refined}"
         );
-        log::info!("IBL RMSE against 512 SPP: 16 SPP {coarse:.6}, 128 SPP {refined:.6}");
-        lighting.directional.intensity = 1.0;
-        renderer.set_lighting(lighting)?;
-        settings.target_spp = 256;
-        renderer.set_path_tracing(settings)?;
-        capture(
-            &mut renderer,
-            &gpu,
-            &descriptors,
-            &mut cache,
-            &camera,
-            &directory,
-            "spheres-combined",
-        )?;
+        log::info!("Lit RMSE against 512 SPP: 16 SPP {coarse:.6}, 128 SPP {refined:.6}");
 
-        renderer.set_scene_visible(0, false)?;
-        renderer.set_scene_visible(1, true)?;
-        renderer.set_skybox(&gpu, &descriptors, &white_sky)?;
-        lighting.directional.intensity = 0.0;
-        renderer.set_lighting(lighting)?;
-        settings.target_spp = 512;
-        renderer.set_path_tracing(settings)?;
-        let furnace = capture(
-            &mut renderer,
-            &gpu,
-            &descriptors,
-            &mut cache,
-            &camera,
-            &directory,
-            "white-furnace",
-        )?;
-        let mut furnace_error = 0.0f32;
-        for instance in &white.get().unwrap().instances {
-            let clip = camera.view_projection() * Mat4::from_cols_array(&instance.transform).w_axis;
-            let x = ((clip.x / clip.w * 0.5 + 0.5) * WIDTH as f32) as usize;
-            let y = ((0.5 - clip.y / clip.w * 0.5) * HEIGHT as f32) as usize;
-            let mut average = Vec3::ZERO;
-            for dy in y - 1..=y + 1 {
-                for dx in x - 1..=x + 1 {
-                    average += Vec3::from_array(furnace[dy * WIDTH as usize + dx]);
-                }
-            }
-            furnace_error = furnace_error.max((average / 9.0 - Vec3::ONE).abs().max_element());
-        }
-        ensure!(furnace_error < 0.08, "white furnace error {furnace_error}");
-        log::info!("White furnace maximum sphere-center error: {furnace_error:.6}");
-
-        renderer.set_scene_visible(1, false)?;
-        renderer.set_scene_visible(2, true)?;
-        renderer.set_skybox(&gpu, &descriptors, &sky)?;
-        camera.set_position(Vec3::new(0.0, -8.0, 1.2));
-        controller.update_cameras(0.0, 0.0, 0.0, 0.0, std::iter::once(&mut camera));
-        lighting.directional.direction_to_light = Vec3::new(-0.3, -0.8, 1.0);
-        lighting.directional.intensity = 2.0;
-        lighting.sky_intensity = 0.5;
-        renderer.set_lighting(lighting)?;
+        renderer.set_scene_visible(grid, false)?;
+        renderer.add_scene_blocking(&ExampleScene::ColoredRoom.load(&assets)?)?;
+        renderer.set_skybox_blocking(&room_environment(&assets))?;
+        let camera = ExampleScene::ColoredRoom.camera(aspect);
+        ExampleScene::ColoredRoom.set_lighting(&mut renderer)?;
         settings.target_spp = 256;
         settings.max_bounces = 1;
         renderer.set_path_tracing(settings)?;
         let direct = capture(
             &mut renderer,
-            &gpu,
+            gpu,
             &descriptors,
             &mut cache,
             &camera,
@@ -302,7 +140,7 @@ fn main() -> Result<()> {
         renderer.set_path_tracing(settings)?;
         let indirect = capture(
             &mut renderer,
-            &gpu,
+            gpu,
             &descriptors,
             &mut cache,
             &camera,
@@ -318,17 +156,110 @@ fn main() -> Result<()> {
             mean(&direct),
             mean(&indirect)
         );
-    }
-    gpu.wait_idle()?;
-    drop(gpu);
-    ensure!(
-        instance.validation_errors().is_empty(),
-        "{:?}",
-        instance.validation_errors()
-    );
+        gpu.wait_idle()
+    })?;
     println!(
         "Path tracing reference validation passed; captures in {}",
         directory.display()
     );
     Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan validation, ray tracing and Slang"]
+fn lit_light_contributions_and_white_furnace() -> Result<()> {
+    use clap::Parser;
+    use glam::Vec3;
+    use zenith::renderer::{
+        analyze::{LinearImage, PathTracingAnalysis},
+        PathTracingBatch,
+    };
+
+    std::env::set_current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
+    zenith::run_headless(&zenith::Args::parse_from(["path_tracing"]), true, |gpu| {
+        let descriptors = Descriptors::new(gpu, 1024, 64)?;
+        let assets = AssetServer::builder().with_builtin_assets().build()?;
+        let scene = ExampleScene::Materials.load(&assets)?;
+        let camera = ExampleScene::Materials.camera(WIDTH as f32 / HEIGHT as f32);
+        let mut renderer = WorldRenderer::new(gpu, &descriptors, WIDTH, HEIGHT)?;
+        renderer.set_render_mode(RenderMode::PathTracing)?;
+        let index = renderer.add_scene_blocking(&scene)?;
+        renderer.set_skybox_blocking(&materials::studio(&assets))?;
+        ExampleScene::Materials.set_lighting(&mut renderer)?;
+        let render = |renderer: &mut WorldRenderer, sample_count| {
+            PathTracingAnalysis::new(gpu, &descriptors, renderer, &camera, WIDTH, HEIGHT)?.render(
+                PathTracingBatch {
+                    first_sample: 0,
+                    sample_count,
+                    max_bounces: 8,
+                },
+            )
+        };
+        let standard = render(&mut renderer, 16)?;
+        let lighting = renderer.lighting_settings();
+        let mut sky = lighting;
+        sky.directional.intensity = 0.0;
+        renderer.set_lighting(sky)?;
+        let ibl = render(&mut renderer, 16)?;
+        let mut direct = lighting;
+        direct.sky_intensity = 0.0;
+        renderer.set_lighting(direct)?;
+        let sun = render(&mut renderer, 16)?;
+
+        // Probe the same grid under unit radiance without exposing a separate scene.
+        let mut white = (*scene.wait()?).clone();
+        for instance in &mut white.instances {
+            let mut material = (*instance.material.wait()?).clone();
+            material.base_color = [1.0; 4];
+            instance.material = assets.add(material);
+        }
+        renderer.set_scene_visible(index, false)?;
+        renderer.add_scene_blocking(&assets.add(white))?;
+        renderer.set_skybox_blocking(&materials::cubemap(&assets, 1, |_| Vec3::ONE))?;
+        renderer.set_lighting(sky)?;
+        let furnace = render(&mut renderer, 512)?;
+        for cell in materials::grid() {
+            let point = camera
+                .view_projection()
+                .project_point3(Vec3::from_array(cell.center));
+            let x = ((point.x * 0.5 + 0.5) * WIDTH as f32) as usize;
+            let y = ((0.5 - point.y * 0.5) * HEIGHT as f32) as usize;
+            let center = |image: &LinearImage| {
+                let mut sum = Vec3::ZERO;
+                for dy in y - 1..=y + 1 {
+                    for dx in x - 1..=x + 1 {
+                        sum += Vec3::from_array(image.pixels()[dy * WIDTH as usize + dx]);
+                    }
+                }
+                sum / 9.0
+            };
+            let combined = center(&standard);
+            ensure!(
+                (combined - center(&sun)).max_element() > 0.001,
+                "missing studio IBL at ({}, {})",
+                cell.row,
+                cell.column
+            );
+            // A mirror can reflect the directional light away from the camera.
+            if cell.metallic < 1.0 {
+                ensure!(
+                    (combined - center(&ibl)).max_element() > 0.001,
+                    "missing directional light at ({}, {})",
+                    cell.row,
+                    cell.column
+                );
+            }
+            if cell.metallic != 0.0 && cell.metallic != 1.0 {
+                continue;
+            }
+            let error = (center(&furnace) - Vec3::ONE).abs().max_element();
+            ensure!(
+                error < 0.08,
+                "white furnace ({}, {}) error {error}",
+                cell.row,
+                cell.column
+            );
+        }
+        gpu.wait_idle()
+    })
 }

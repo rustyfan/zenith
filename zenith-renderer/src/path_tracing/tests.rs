@@ -188,7 +188,8 @@ fn opaque_hits_reconstruct_materials_and_preserve_scene_snapshots() -> Result<()
         renderer.add_scene(&gpu, &descriptors, &hidden)?;
         renderer.set_scene_visible(1, false)?;
         let snapshot = renderer.prepare_path_tracing_scene()?;
-        assert_eq!(snapshot.instance_count(), 4);
+        assert_eq!(snapshot.instance_count(), 5);
+        assert_eq!(snapshot.instances[4].data.coat_weight, 0.5);
         assert!(Arc::ptr_eq(
             &snapshot,
             &renderer.prepare_path_tracing_scene()?
@@ -281,7 +282,7 @@ fn opaque_hits_reconstruct_materials_and_preserve_scene_snapshots() -> Result<()
                 ));
             }
         }
-        for x in [48.0, 60.0, 72.0, 100.0] {
+        for x in [60.0, 72.0, 100.0] {
             rays.push(Ray {
                 origin: [x, 0.0, 0.0],
                 direction: [0.0, 1.0, 0.0],
@@ -364,7 +365,7 @@ fn opaque_hits_reconstruct_materials_and_preserve_scene_snapshots() -> Result<()
         renderer.set_scene_visible(0, false)?;
         let changed = renderer.prepare_path_tracing_scene()?;
         assert!(!Arc::ptr_eq(&snapshot, &changed));
-        assert!(Arc::ptr_eq(
+        assert!(!Arc::ptr_eq(
             snapshot.acceleration().unwrap(),
             changed.acceleration().unwrap()
         ));

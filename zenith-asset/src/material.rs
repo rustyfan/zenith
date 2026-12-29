@@ -88,8 +88,50 @@ pub fn validate_layers(coat: ClearCoat, hair: Option<Hair>) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct Specular {
+    pub weight: f32,
+    pub color: [f32; 3],
+    pub ior: f32,
+}
+impl Default for Specular {
+    fn default() -> Self {
+        Self {
+            weight: 1.0,
+            color: [1.0; 3],
+            ior: 1.5,
+        }
+    }
+}
+impl Specular {
+    pub fn f0(self) -> [f32; 3] {
+        let reflectance = ((self.ior - 1.0) / (self.ior + 1.0)).powi(2);
+        self.color
+            .map(|channel| (reflectance * channel).min(1.0) * self.weight)
+    }
+
+    pub fn validate(self, transmission: f32) -> Result<()> {
+        if !self.ior.is_finite()
+            || self.ior < 1.0
+            || ![self.weight, transmission]
+                .into_iter()
+                .chain(self.color)
+                .all(|v| v.is_finite() && (0.0..=1.0).contains(&v))
+        {
+            return Err(AssetError::new(
+                ErrorKind::InvalidData,
+                "invalid dielectric parameters",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MaterialData {
+    pub double_sided: bool,
+    pub specular: Specular,
+    pub transmission: f32,
     pub shading_model: ShadingModel,
     pub base_color: [f32; 4],
     pub metallic: f32,
@@ -108,6 +150,9 @@ pub struct MaterialData {
 impl Default for MaterialData {
     fn default() -> Self {
         Self {
+            double_sided: false,
+            specular: Specular::default(),
+            transmission: 0.0,
             shading_model: ShadingModel::Opaque,
             base_color: [1.0; 4],
             metallic: 1.0,
@@ -127,6 +172,9 @@ impl Default for MaterialData {
 }
 #[derive(Debug, Clone)]
 pub struct Material {
+    pub double_sided: bool,
+    pub specular: Specular,
+    pub transmission: f32,
     pub shading_model: ShadingModel,
     pub base_color: [f32; 4],
     pub metallic: f32,
@@ -145,9 +193,10 @@ pub struct Material {
 impl CookedAsset for Material {
     type Data = MaterialData;
     const TYPE_KEY: &'static str = "zenith.material";
-    const SCHEMA_VERSION: u32 = 4;
+    const SCHEMA_VERSION: u32 = 5;
     fn from_data(data: Self::Data, ctx: &mut LoadContext<'_>) -> Result<Self> {
         data.shading_model.validate(data.clearcoat, data.hair)?;
+        data.specular.validate(data.transmission)?;
         if !data.metallic.is_finite()
             || !data.roughness.is_finite()
             || data
@@ -162,6 +211,9 @@ impl CookedAsset for Material {
             ));
         }
         Ok(Self {
+            double_sided: data.double_sided,
+            specular: data.specular,
+            transmission: data.transmission,
             shading_model: data.shading_model,
             clearcoat: data.clearcoat,
             hair: data.hair,
@@ -211,6 +263,9 @@ impl CookedAsset for Material {
 impl Default for Material {
     fn default() -> Self {
         Self {
+            double_sided: false,
+            specular: Specular::default(),
+            transmission: 0.0,
             shading_model: ShadingModel::Opaque,
             base_color: [1.0; 4],
             metallic: 1.0,
@@ -229,9 +284,53 @@ impl Default for Material {
     }
 }
 
+impl Material {
+    pub fn is_null_surface(&self) -> bool {
+        self.shading_model == ShadingModel::Opaque
+            && self.transmission == 1.0
+            && self.specular.ior == 1.0
+            && self.metallic == 0.0
+            && self.base_color[..3] == [1.0; 3]
+            && self.base_color_tex.is_none()
+            && self.emissive == [0.0; 3]
+            && self.clearcoat.weight == 0.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn null_dielectric_requires_unit_transmission_and_no_tint() {
+        let mut material = Material {
+            metallic: 0.0,
+            transmission: 1.0,
+            specular: Specular {
+                ior: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(material.is_null_surface());
+        material.base_color[0] = 0.5;
+        assert!(!material.is_null_surface());
+        material.base_color[0] = 1.0;
+        material.specular.ior = 1.5;
+        assert!(!material.is_null_surface());
+        assert!(Specular {
+            weight: -0.1,
+            ..Default::default()
+        }
+        .validate(0.0)
+        .is_err());
+        assert!(Specular {
+            ior: f32::NAN,
+            ..Default::default()
+        }
+        .validate(0.0)
+        .is_err());
+    }
 
     #[test]
     fn shading_models_validate_and_round_trip() {

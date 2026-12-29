@@ -73,11 +73,14 @@ fn living_room_default_streams_and_renders() -> anyhow::Result<()> {
             args: Vec::new(),
         })?;
         assert_eq!(app.scene, ExampleScene::LivingRoom2);
-        app.cameras[app.scene as usize] = living_room_camera(16.0 / 9.0);
+        app.cameras[app.scene as usize] = ExampleScene::LivingRoom2.camera(16.0 / 9.0);
         app.skybox.wait()?;
         let mut renderer =
             WorldRenderer::new(&gpu, &descriptors, 960, 540)?.with_asset_server(&app.assets);
         renderer.set_skybox(&gpu, &descriptors, &app.skybox)?;
+        let mut lighting = renderer.lighting_settings();
+        lighting.ambient_occlusion.enabled = false;
+        renderer.set_lighting(lighting)?;
         app.world_renderer = Some(renderer);
         let mut cache = ResourceCache::default();
         frame(&mut app, &gpu, &descriptors, &mut cache)?;
@@ -180,7 +183,8 @@ fn scene_toggle_preserves_cameras_and_uploaded_scenes() -> anyhow::Result<()> {
             .load_blocking::<Scene>("mesh/cerberus/scene.gltf")?;
         assert_eq!(app.scene, ExampleScene::LivingRoom2);
         app.scene = ExampleScene::Cerberus;
-        app.cameras[ExampleScene::LivingRoom2 as usize] = living_room_camera(1.0);
+        app.aspect = 1.0;
+        app.cameras = ExampleScene::ALL.map(|scene| scene.camera(app.aspect));
         let mesh = scene.get().unwrap().instances[0].mesh.clone();
         let mut renderer =
             WorldRenderer::new(&gpu, &descriptors, 64, 64)?.with_asset_server(&app.assets);
@@ -189,17 +193,10 @@ fn scene_toggle_preserves_cameras_and_uploaded_scenes() -> anyhow::Result<()> {
         app.model_index = Some(index);
         app.model_to_frame = Some(scene);
         app.world_renderer = Some(renderer);
-        for scene in [ExampleScene::Spheres, ExampleScene::WhiteFurnace] {
-            app.cameras[scene as usize] = Camera::new(Degree::new(60.0), 1.0, NEAR_PLANE);
-            app.cameras[scene as usize].set_position(Vec3::new(0.0, -14.0, 0.0));
-        }
-        app.cameras[ExampleScene::ColoredRoom as usize].set_position(Vec3::new(0.0, -8.0, 1.2));
-        app.controller
-            .update_cameras(0.0, 0.0, 0.0, 0.0, app.cameras.iter_mut());
         app.toggle_scene()?;
-        let sphere_index = app.scene_indices[ExampleScene::Spheres as usize].unwrap();
-        let sphere_position = app.cameras[ExampleScene::Spheres as usize].position();
-        assert_eq!(app.scene, ExampleScene::Spheres);
+        let sphere_index = app.scene_indices[ExampleScene::Materials as usize].unwrap();
+        let sphere_position = app.cameras[ExampleScene::Materials as usize].position();
+        assert_eq!(app.scene, ExampleScene::Materials);
         let mut cache = ResourceCache::default();
         ready_frames(
             &mut app,
@@ -209,14 +206,48 @@ fn scene_toggle_preserves_cameras_and_uploaded_scenes() -> anyhow::Result<()> {
             &[index, sphere_index],
         )?;
         assert_eq!(
-            app.cameras[ExampleScene::Spheres as usize].position(),
+            app.cameras[ExampleScene::Materials as usize].position(),
             sphere_position
         );
         assert!(app.model_to_frame.is_none());
         assert!(mesh.get().is_none());
-        let positions: [Vec3; 5] = std::array::from_fn(|i| app.cameras[i].position());
+        app.resize(192, 54);
+        let lit = ExampleScene::Materials as usize;
+        assert_eq!(
+            app.cameras[lit].position(),
+            materials::camera(192.0 / 54.0).position()
+        );
+        app.cameras[ExampleScene::Materials as usize].set_position(Vec3::ZERO);
+        app.resize(64, 64);
+        assert_eq!(app.cameras[lit].position(), Vec3::ZERO);
+        let renderer = app.world_renderer.as_mut().unwrap();
+        let mut lighting = renderer.lighting_settings();
+        lighting.directional.intensity = 0.0;
+        lighting.sky_intensity = 0.0;
+        lighting.multiple_scattering = false;
+        renderer.set_lighting(lighting)?;
+        renderer
+            .set_post_processing(zenith::renderer::PostProcessingSettings { exposure: 0.25 })?;
+        app.reset_materials()?;
+        let lighting = app.world_renderer.as_ref().unwrap().lighting_settings();
+        assert_eq!(lighting.directional.intensity, 1.0);
+        assert_eq!(lighting.sky_intensity, 1.0);
+        assert!(lighting.multiple_scattering);
+        assert_eq!(
+            app.cameras[ExampleScene::Materials as usize].position(),
+            sphere_position
+        );
+        assert_eq!(
+            app.world_renderer
+                .as_ref()
+                .unwrap()
+                .post_processing_settings()
+                .exposure,
+            1.0
+        );
+        let positions: [Vec3; ExampleScene::ALL.len()] =
+            std::array::from_fn(|i| app.cameras[i].position());
         for scene in [
-            ExampleScene::WhiteFurnace,
             ExampleScene::ColoredRoom,
             ExampleScene::LivingRoom2,
             ExampleScene::Cerberus,
@@ -249,8 +280,8 @@ fn scene_toggle_preserves_cameras_and_uploaded_scenes() -> anyhow::Result<()> {
                     positions[scene as usize]
                 );
                 assert_eq!(app.scene_indices, indices);
-                assert!(app.validation_skybox.get().is_some());
-                assert!(app.white_skybox.get().is_some());
+                assert!(app.room_skybox.get().is_some());
+                assert!(app.studio.get().is_some());
                 assert_eq!(app.world_renderer.as_ref().unwrap().path_tracing_spp(), 0);
                 frame(&mut app, &gpu, &descriptors, &mut cache)?;
                 let renderer = app.world_renderer.as_mut().unwrap();
@@ -259,23 +290,59 @@ fn scene_toggle_preserves_cameras_and_uploaded_scenes() -> anyhow::Result<()> {
                     assert!(renderer.path_tracing_spp() > 0);
                     let count = renderer.prepare_path_tracing_scene()?.instance_count();
                     match scene {
-                        ExampleScene::Spheres => assert_eq!(count, 18),
-                        ExampleScene::WhiteFurnace => assert_eq!(count, 12),
+                        ExampleScene::Materials => assert_eq!(count, 18),
                         ExampleScene::ColoredRoom => assert_eq!(count, 6),
-                        ExampleScene::Cerberus | ExampleScene::LivingRoom2 => assert!(count > 0),
+                        ExampleScene::Cerberus => assert!(count > 0),
+                        ExampleScene::LivingRoom2 => assert_eq!(count, 184),
                     }
                 }
                 let lighting = renderer.lighting_settings();
-                if scene == ExampleScene::WhiteFurnace {
-                    assert_eq!(lighting.directional.intensity, 0.0);
+                if scene == ExampleScene::Materials {
+                    assert_eq!(lighting.directional.intensity, 1.0);
                     assert_eq!(lighting.sky_intensity, 1.0);
                     assert!(lighting.multiple_scattering);
+                    assert_eq!(renderer.post_processing_settings().exposure, 1.0);
                 }
                 if scene == ExampleScene::ColoredRoom {
                     assert_eq!(lighting.directional.intensity, 2.0);
                     assert_eq!(lighting.sky_intensity, 0.5);
                 }
             }
+        }
+        if supported {
+            app.select_scene(ExampleScene::Materials)?;
+            let renderer = app.world_renderer.as_mut().unwrap();
+            let camera = &app.cameras[ExampleScene::Materials as usize];
+            renderer.set_path_tracing(zenith::renderer::PathTracingSettings {
+                target_spp: 16,
+                samples_per_frame: 16,
+                max_bounces: 8,
+            })?;
+            let mut graph = RenderGraphBuilder::new(&gpu, &descriptors, &mut cache)?;
+            let hdr = renderer.render_hdr(&mut graph, camera, 64, 64)?;
+            let capture =
+                zenith::renderer::analyze::FrameCapture::record(&mut graph, renderer, hdr)?;
+            graph.record()?.submit()?.wait(10_000_000_000)?;
+            let directory = std::path::Path::new("target/validation/materials-world");
+            std::fs::create_dir_all(directory)?;
+            let live = capture.save(&directory.join("lit"))?;
+            let mut analysis = zenith::renderer::analyze::PathTracingAnalysis::new(
+                &gpu,
+                &descriptors,
+                renderer,
+                camera,
+                64,
+                64,
+            )?;
+            let batch = analysis.render(zenith::renderer::PathTracingBatch {
+                first_sample: 0,
+                sample_count: 16,
+                max_bounces: 8,
+            })?;
+            assert_eq!(
+                zenith::renderer::analyze::rmse(live.pixels(), batch.pixels())?,
+                0.0
+            );
         }
     }
     gpu.wait_idle()?;

@@ -92,7 +92,7 @@ fn read_sh(gpu: &Arc<Gpu>, buffer: &Arc<Memory>) -> Result<Vec<f32>> {
     Ok(values)
 }
 
-fn environment(size: u32, radiance: impl Fn(Vec3) -> Vec3) -> CpuTexture {
+pub(crate) fn environment(size: u32, radiance: impl Fn(Vec3) -> Vec3) -> CpuTexture {
     let mut pixels = Vec::new();
     for face in 0..6 {
         for y in 0..size {

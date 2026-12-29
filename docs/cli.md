@@ -1,6 +1,6 @@
 # Zenith CLI
 
-Use `neural_material` to inspect the learned material, compare one GPU backend with scalar FP32, or validate every enabled backend. Run from the workspace root. Find other tools by name or task in the [example index](testing.md#when-to-run-another-example).
+Run from the workspace root. Use [`path_tracing`](#path-tracing) to capture frames or measure RMSE and variance. Use `neural_material` to inspect the learned material, compare one GPU backend with scalar FP32, or validate every enabled backend. Find other tools in the [example index](testing.md#when-to-run-another-example).
 
 ## Quick start
 
@@ -79,6 +79,49 @@ cargo run -q -p zenith-sandbox --example neural_material
 
 With the default `ui` feature and no command, a window shows the procedural target on the left and the reconstruction on the right. Use **Inference** to switch backends or **Reconstruction error ×12** to inspect differences.
 
+## Path tracing
+
+Run these commands without a window. Rendering requires Slang, `content/shaders/` and a Vulkan ray tracing device in `full` graphics mode. Use `help capture`, `help measure` or `help compare` after `--` to inspect the options without a GPU.
+
+```powershell
+cargo run -q -p zenith-sandbox --example path_tracing -- capture --scene materials --model lit --spp 16
+cargo run -q -p zenith-sandbox --example path_tracing -- measure --scene materials --model all --spp 16,32,64,128 --trials 8 --reference-spp 4096
+cargo run -q -p zenith-sandbox --example path_tracing -- validate
+```
+
+`capture` and `measure` write `run.json` and print the same run metadata and artifact paths to stdout. Check the exit code before using the files. Failed runs can leave partial output.
+
+| Option | Values and defaults |
+| --- | --- |
+| `--scene` | `materials` (default), `room` (colored room), `living-room-2` or `cerberus`, each with a fixed camera and lighting |
+| `--model` | Only for `materials`. Choose `lit` (default) or `all` for the complete sweep. Both produce one Lit page today. |
+| `--width`, `--height` | Positive pixel dimensions, default 320 × 180 |
+| `--max-bounces` | 1–8, default 8 |
+| `--first-sample` | Zero-based starting index, default 0. All sample indices must fit in `u32`. |
+| `--spp` | Samples per pixel. `capture` takes one positive integer (default 16). `measure` takes distinct positive integers (default `16,32,64,128`). |
+| `--trials`, `--reference-spp` | `measure` only. At least 2 trials per level (default 8) and a positive reference SPP (default 4096). |
+| `--output` | New or empty directory, default `target/path-tracing/<run-id>/` |
+
+The [standard material grid](../skills/references/path-tracing-materials.md) displays 18 Lit spheres. Left to right, roughness is 0, 0.2, 0.4, 0.6, 0.8 and 1. Top to bottom, metallic is 0, 0.5 and 1. Directional light and studio IBL each have intensity 1. Multiple scattering is enabled, exposure is 1 and tone mapping is ACES. See `run.json` for camera, lighting, post-processing and individual `grid.cells` values. For a detailed preview add `--width 960 --height 540 --spp 4096` to `capture` in place of the default sample count.
+
+In `cargo run -p zenith-sandbox --example world`, open **Controls**, select **Materials · Lit** and **Path tracing**, then use **Reset Lit camera and lighting** to restore the standard view. The two procedural scenes need no external models. `living-room-2` and `cerberus` need their glTF assets under `mesh/` and `texture/minedump_flats_4k.hdr` in `ZENITH_CONTENT` (default `content/`). The asset cache defaults to `asset/` and can be set with `ZENITH_ASSET_CACHE`.
+
+`capture.pfm` stores linear HDR RGB as little-endian 32-bit floats, bottom row first. `capture.bmp` shows the same frame after tone mapping and sRGB encoding.
+
+**Measure.** The engine computes both metrics on linear HDR RGB before exposure and tone mapping. `metrics.csv` reports RMSE and variance per SPP level. RMSE pools squared errors against `reference.pfm` over all trials, pixels and RGB channels before taking the square root. Variance averages the per-pixel, per-channel sample variances across trials (divisor N − 1).
+
+Trials use disjoint sample ranges in SPP list order. The reference follows all trials. `trials.csv` records each trial's starting index, RMSE and PFM path. To reproduce a trial with `capture`, use its `--first-sample` and `--spp` with the same scene, dimensions, bounce limit and shader settings.
+
+To compare two existing [material captures](../skills/references/path-tracing-materials.md#matched-runs), check the settings and sample ranges in both manifests, then run the following command.
+
+```powershell
+cargo run --locked -q -p zenith-sandbox --example path_tracing -- compare --baseline target/materials-comparison/before/capture/capture.pfm --candidate target/materials-comparison/after/capture/capture.pfm
+```
+
+`compare` prints the paths, dimensions and linear HDR RGB RMSE as JSON on stdout. It runs without a GPU and leaves both inputs untouched. It requires matching dimensions and Zenith's little-endian RGB PFM format with scale `-1.0`. It rejects malformed or nonfinite images. It does not check scene or sampling metadata.
+
+`validate` or no subcommand checks progressive Lit convergence at 16, 128 and 512 SPP and indirect light in the colored room at one and eight bounces. It requires Vulkan validation and GPU timestamps, and overwrites the reference captures in `ZENITH_PATH_TRACING_DIR` or `target/path-tracing-validation/`.
+
 ## Environment overrides
 
 | Variable | Default and effect |
@@ -86,7 +129,7 @@ With the default `ui` feature and no command, a window shows the procedural targ
 | `ZENITH_ADAPTER` | First compatible adapter. Supply a case-insensitive substring of its name. |
 | `ZENITH_SLANGC`, `SLANG_DIR` | An explicit compiler path takes precedence over the SDK's `bin/slangc`. With neither set, Zenith looks for `slangc` on `PATH`. |
 | `VK_LAYER_PATH` | Set the directory containing the validation layer manifest if the Vulkan loader cannot find it. |
-| `ZENITH_VALIDATION` | `1` requests Vulkan validation, `0` disables it. Defaults to on in debug and off in release. Check `result.device.vulkan_validation` for the effective state. |
+| `ZENITH_VALIDATION` | `1` requests Vulkan validation, `0` disables it. Defaults to on in debug and off in release. Check `result.device.vulkan_validation` for neural material comparisons or `vulkan_validation` in path tracing `run.json`. |
 | `ZENITH_SHADER_DEBUG` | `1` builds debug shaders, `0` optimizes them. Defaults to the build's debug assertion setting. |
 | `ZENITH_SHADER_CACHE` | Cache directory, default `asset/shaders/`. Set to `0` to disable it. |
 | `ZENITH_SHADER_DUMP_DIR` | Unset by default. Set a directory to write SPIR-V and compiler diagnostics. |

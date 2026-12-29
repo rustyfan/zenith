@@ -60,6 +60,7 @@ impl InteractiveWorld {
         let mut ambient_occlusion = self.world.debug_mode.contains(DebugMode::AMBIENT_OCCLUSION);
         let mut white_furnace = self.world.debug_mode.contains(DebugMode::WHITE_FURNACE);
         let mut scene = self.world.scene;
+        let mut reset_materials = false;
         let detached = ui.is_detached();
         let frame = ui.run(|root| {
             self.panel.show(root, detached, |ui| {
@@ -90,6 +91,12 @@ impl InteractiveWorld {
                                         ui.selectable_value(&mut scene, option, option.label());
                                     }
                                 });
+                            if scene == ExampleScene::Materials {
+                                ui.small(format!("Roughness → {:?}", super::materials::ROUGHNESS));
+                                ui.small(format!("Metallic ↓ {:?}", super::materials::METALLIC));
+                                reset_materials =
+                                    ui.button("Reset Lit camera and lighting").clicked();
+                            }
                             egui::ComboBox::from_label("Render mode")
                                 .selected_text(match render_mode {
                                     RenderMode::Raster => "Raster",
@@ -110,7 +117,11 @@ impl InteractiveWorld {
                                     });
                                 });
                             if render_mode == RenderMode::PathTracing {
-                                ui.small("Opaque materials · directional light + IBL");
+                                ui.small(if scene == ExampleScene::Materials {
+                                    "Lit · directional light + studio IBL"
+                                } else {
+                                    "Opaque / clearcoat · directional light, emission + IBL"
+                                });
                                 ui.horizontal(|ui| {
                                     ui.label("Target SPP");
                                     ui.add(
@@ -144,6 +155,7 @@ impl InteractiveWorld {
                             );
                             ui.add_enabled_ui(render_mode == RenderMode::Raster, |ui| {
                                 ui.checkbox(&mut lighting.shadows.enabled, "Directional shadows");
+                                ui.checkbox(&mut lighting.local_reflections, "Local reflections");
                                 ui.checkbox(
                                     &mut lighting.ambient_occlusion.enabled,
                                     "Ambient occlusion",
@@ -200,6 +212,9 @@ impl InteractiveWorld {
         renderer.set_debug_mode(self.world.debug_mode);
         if scene != self.world.scene {
             self.world.select_scene(scene)?;
+        }
+        if reset_materials {
+            self.world.reset_materials()?;
         }
         if self.world.controller.is_cursor_grabbed() {
             if let Some(window) = &self.window {

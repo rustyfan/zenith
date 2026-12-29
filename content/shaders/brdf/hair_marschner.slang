@@ -1,5 +1,6 @@
 import common.math_constants;
 import brdf.hair_quadrature;
+import brdf.bxdf;
 
 struct HairParameters {
     float3 absorption;
@@ -96,13 +97,35 @@ func evaluate_hair_angles(HairParameters hair, float ti, float to, float phi,
     return result;
 }
 
-func evaluate_hair(HairParameters hair, float3 tangent, float3 v, float3 l,
-    uint lobes, uint model, uint quality) -> float3 {
-    let si = clamp(dot(tangent, l), -0.999999, 0.999999);
-    let so = clamp(dot(tangent, v), -0.999999, 0.999999);
-    let lp = l - tangent * si;
-    let vp = v - tangent * so;
-    let phi = atan2(dot(tangent, cross(lp, vp)), dot(lp, vp));
-    let result = evaluate_hair_angles(hair, asin(si), asin(so), phi, lobes, model, quality);
-    return model == 1 ? result * sqrt(1.0 - si * si) : result;
-}
+struct HairBxDF : IBxDF {
+    HairParameters hair;
+    float3 tangent;
+    float3 v;
+    uint lobes;
+    uint model;
+    uint quality;
+
+    func eval(BxDFQuery query) -> float3 {
+        let l = query.wi;
+        let si = clamp(dot(tangent, l), -0.999999, 0.999999);
+        let so = clamp(dot(tangent, v), -0.999999, 0.999999);
+        let lp = l - tangent * si;
+        let vp = v - tangent * so;
+        let phi = atan2(dot(tangent, cross(lp, vp)), dot(lp, vp));
+        let result = evaluate_hair_angles(hair, asin(si), asin(so), phi, lobes, model, quality);
+        return model == 1 ? result * sqrt(1.0 - si * si) : result;
+    }
+
+    // Hair scatters around the fiber over the whole sphere, including transmission.
+    func pdf(BxDFQuery query) -> float {
+        return dot(query.wi, query.wi) > 0.0 ? 0.25 * ONE_OVER_PI : 0.0;
+    }
+
+    func sample(BxDFSampleInput input) -> BxDFSample {
+        let z = 1.0 - 2.0 * input.uv.x;
+        let r = sqrt(max(0.0, 1.0 - z * z));
+        let phi = 2.0 * PI * input.uv.y;
+        let wi = float3(r * cos(phi), r * sin(phi), z);
+        return BxDFSample(wi, pdf(BxDFQuery(wi)));
+    }
+};

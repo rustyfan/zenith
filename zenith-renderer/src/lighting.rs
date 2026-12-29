@@ -4,6 +4,7 @@ use crate::{
     hair::HairShadow,
     helpers::*,
     ibl::IblResources,
+    path_tracing::PathTracingScene,
     world::{DebugMode, GpuViewData},
 };
 use bytemuck::{Pod, Zeroable};
@@ -38,6 +39,7 @@ impl Default for ShadowSettings {
 
 #[derive(Clone, Copy, Debug)]
 pub struct LightingSettings {
+    pub local_reflections: bool,
     pub directional: DirectionalLight,
     pub sky_intensity: f32,
     pub multiple_scattering: bool,
@@ -48,6 +50,7 @@ pub struct LightingSettings {
 impl Default for LightingSettings {
     fn default() -> Self {
         Self {
+            local_reflections: true,
             directional: DirectionalLight {
                 direction_to_light: Vec3::new(0.5, -0.5, 1.0).normalize(),
                 color: Vec3::ONE,
@@ -75,7 +78,9 @@ impl LightingSettings {
                 && (light.color * light.intensity).is_finite(),
             "lighting requires a nonzero finite direction and nonnegative finite color and intensities"
         );
-        light.direction_to_light = light.direction_to_light.normalize();
+        if !light.direction_to_light.is_normalized() {
+            light.direction_to_light = light.direction_to_light.normalize();
+        }
         anyhow::ensure!(
             self.shadows.bias.is_finite()
                 && self.shadows.bias > 0.0
@@ -116,6 +121,10 @@ struct Root {
     hair_materials: u64,
     gbuffer_c: u32,
     padding: u32,
+    gbuffer_e: u32,
+    emissive: u32,
+    reflection_instances: u64,
+    reflection_acceleration: u64,
 }
 
 pub struct DirectLightingRenderer {
@@ -165,6 +174,7 @@ impl DirectLightingRenderer {
         settings: LightingSettings,
         debug_mode: u32,
         output: ImageId,
+        reflections: Option<Arc<PathTracingScene>>,
     ) -> anyhow::Result<()> {
         let desc = builder.image_desc(output)?;
         let furnace = debug_mode & DebugMode::WHITE_FURNACE.bits() != 0;
@@ -181,6 +191,8 @@ impl DirectLightingRenderer {
             scene.gbuffer_a.read(FRAGMENT_READ),
             scene.gbuffer_d.read(FRAGMENT_READ),
             scene.gbuffer_c.read(FRAGMENT_READ),
+            scene.gbuffer_e.read(FRAGMENT_READ),
+            scene.emissive.read(FRAGMENT_READ),
             scene.depth.read(FRAGMENT_READ),
             scene.global_illumination.read(FRAGMENT_READ),
             ibl.skybox.read(FRAGMENT_READ),
@@ -194,6 +206,31 @@ impl DirectLightingRenderer {
             let id = builder.import_buffer(structure.storage().clone());
             uses.push(id.read(Access::AS_FRAGMENT_READ));
         }
+        if let Some(reflections) = &reflections {
+            if let Some(buffer) = reflections.instance_buffer() {
+                uses.push(builder.import_buffer(buffer.clone()).read(FRAGMENT_READ));
+            }
+            if let Some(structure) = reflections.acceleration() {
+                uses.push(
+                    builder
+                        .import_buffer(structure.storage().clone())
+                        .read(Access::AS_FRAGMENT_READ),
+                );
+            }
+            for instance in reflections.instances() {
+                uses.extend([
+                    builder
+                        .import_buffer(instance.geometry.vertices.clone())
+                        .read(FRAGMENT_READ),
+                    builder
+                        .import_buffer(instance.geometry.indices.clone())
+                        .read(FRAGMENT_READ),
+                ]);
+                for image in instance.textures.iter().flatten() {
+                    uses.push(builder.import_sampled(image.clone())?.read(FRAGMENT_READ));
+                }
+            }
+        }
         let hair_materials = if let Some(shadow) = &hair_shadow {
             let structure = builder.import_buffer(shadow.acceleration.storage().clone());
             let buffer = builder.import_buffer(shadow.materials.clone());
@@ -206,6 +243,9 @@ impl DirectLightingRenderer {
             None
         };
         builder.pass("lighting", uses, move |ctx| {
+            if let Some(reflections) = &reflections {
+                reflections.retain(ctx.commands)?;
+            }
             if let Some(shadow) = &hair_shadow {
                 ctx.commands
                     .retain_acceleration_structure(&shadow.acceleration)?;
@@ -248,6 +288,16 @@ impl DirectLightingRenderer {
                 gbuffer_d: ctx.sampled(scene.gbuffer_d)?,
                 gbuffer_c: ctx.sampled(scene.gbuffer_c)?,
                 padding: 0,
+                gbuffer_e: ctx.sampled(scene.gbuffer_e)?,
+                emissive: ctx.sampled(scene.emissive)?,
+                reflection_instances: reflections
+                    .as_ref()
+                    .and_then(|s| s.instance_buffer())
+                    .map_or(0, |b| b.address().value()),
+                reflection_acceleration: reflections
+                    .as_ref()
+                    .and_then(|s| s.acceleration())
+                    .map_or(0, |a| a.address().value()),
                 hair_acceleration: hair_shadow
                     .as_ref()
                     .map_or(0, |s| s.acceleration.address().value()),

@@ -12,6 +12,7 @@ members = [
     "zenith-renderer",
     "zenith-asset",
     "zenith-ui",
+    "zenith-vis",
 ]
 
 [workspace.dependencies]

@@ -346,6 +346,10 @@ impl WorldRenderer {
         scene: &Handle<Scene>,
     ) -> Result<()> {
         self.resources.assets.check_device(gpu, descriptors)?;
+        self.add_scene_blocking(scene).map(|_| ())
+    }
+
+    pub fn add_scene_blocking(&mut self, scene: &Handle<Scene>) -> Result<usize> {
         self.resources.complete_pending(&mut self.ibl, true)?;
         wait_for_load(scene)?;
         self.geometry_ready(true)?;
@@ -361,7 +365,7 @@ impl WorldRenderer {
             self.resources.scenes.pop();
         }
         ensure!(result?, "scene changed during upload");
-        Ok(())
+        Ok(index)
     }
 
     pub fn set_skybox(
@@ -371,6 +375,10 @@ impl WorldRenderer {
         texture: &Handle<CpuTexture>,
     ) -> Result<()> {
         self.resources.assets.check_device(gpu, descriptors)?;
+        self.set_skybox_blocking(texture)
+    }
+
+    pub fn set_skybox_blocking(&mut self, texture: &Handle<CpuTexture>) -> Result<()> {
         self.resources.complete_pending(&mut self.ibl, true)?;
         wait_for_load(texture)?;
         let pending = self.resources.prepare_blocking(
@@ -434,6 +442,7 @@ fn material_textures(material: &Material) -> [&Option<Handle<CpuTexture>>; MATER
         &material.clearcoat_tex,
         &material.clearcoat_roughness_tex,
         &material.clearcoat_normal_tex,
+        &material.emissive_tex,
     ]
 }
 
@@ -466,6 +475,7 @@ fn prepare_scene(
             material
                 .shading_model
                 .validate(material.clearcoat, material.hair)?;
+            material.specular.validate(material.transmission)?;
             for texture in material_textures(&material).into_iter().flatten() {
                 if assets.cached_texture(texture).is_none() {
                     let Some(texture) = texture.get() else {
@@ -487,6 +497,9 @@ fn prepare_scene(
                 .material
                 .snapshot()
                 .context("material is not loaded")?;
+            if material.is_null_surface() {
+                continue;
+            }
             let mut textures = std::array::from_fn(|_| None);
             for (slot, texture) in textures.iter_mut().zip(material_textures(&material)) {
                 if let Some(texture) = texture {
@@ -506,6 +519,9 @@ fn prepare_scene(
                 model: model.to_cols_array(),
                 normal_matrix: model.inverse().transpose().to_cols_array(),
                 mirrored: determinant < 0.0,
+                double_sided: material.double_sided,
+                specular: material.specular,
+                emissive: material.emissive,
                 base_color: material.base_color,
                 metallic: material.metallic,
                 roughness: material.roughness,

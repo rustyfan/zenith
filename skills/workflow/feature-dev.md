@@ -18,7 +18,9 @@ Cover all criteria and credible risks, including relevant boundaries. Prefer the
 
 Consult the [example index](../../docs/testing.md) only when choosing examples. Run the full suite only when shared impact cannot be bounded or the user requests it.
 
-## 3. Check feasibility
+## 3. Check feasibility (optional)
+
+Let the user decide whether to run this step. If they have not already chosen, briefly explain what the analysis would check, ask whether to run or skip it, and wait for their answer. Run feasibility checks only with explicit user approval. If skipped, go directly to step 4.
 
 Define a pass condition for each assumption that could invalidate the design. Start with existing code, documentation or comparable measurements. If needed, run a small, isolated, reversible experiment with a time limit. Record evidence, conditions and limits.
 
@@ -28,21 +30,23 @@ Define a pass condition for each assumption that could invalidate the design. St
 
 ## 4. Review the proposal
 
-Check for simpler options, missed callers and coverage gaps. Present the recommendation, impact, feasibility findings and checklist together.
+Check for simpler options, missed callers and coverage gaps. Present the recommendation, impact and test checklist together. Include feasibility findings if the analysis ran. If it was skipped, flag any unverified assumptions that could affect the decision.
 
-## 5. Iterate and confirm
+## 5. Get user confirmation
 
-Revisit step 1 for changed requirements, step 2 for design or coverage gaps and step 3 for new assumptions. Repeat only affected checks and reviews. Summarize changes.
+After presenting the proposal, ask the user to approve it or request changes. Stop and wait for explicit approval of the current proposal before implementation. The initial feature request, general delegation and the decision to run or skip feasibility analysis do not count as proposal approval.
 
-Honor prior approvals and delegation. Pause for requested review or decisions beyond delegated authority. Proceed only if implementation is in scope.
+For changes, revisit step 1 for requirements and step 2 for design or coverage gaps. Ask before extending feasibility analysis to new assumptions. Repeat only affected checks and reviews, summarize the changes and present the revised proposal for explicit user approval.
 
 ## 6. Implement
 
-Capture needed baselines before editing. Implement the agreed behavior and tests. Revisit step 5 if scope, contracts or risks change.
+Proceed only if implementation is in scope and the user has approved the proposal. Capture needed baselines before editing. Implement the agreed behavior and tests. If scope, contracts or risks change, pause affected work and return to step 5.
 
 ## 7. Test the feature
 
 Run functional checks against the implementation. Feasibility evidence alone cannot establish acceptance.
+
+For improvement goals, compare before and after under matching conditions. Report both results, the change, and whether it meets the acceptance criterion. If the evidence is inconclusive, state what is missing.
 
 ## 8. Test for regressions
 
