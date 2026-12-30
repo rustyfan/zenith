@@ -9,6 +9,7 @@ use zenith_asset::{
     AssetServer, CpuRetention, MemorySource,
 };
 
+mod environment;
 mod integration;
 mod progressive;
 mod sampling;

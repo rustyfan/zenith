@@ -40,6 +40,9 @@ struct Options {
     /// Owen-scrambled Sobol or the original PCG path sampler
     #[arg(long, value_parser = ["sobol", "pcg"], default_value = "sobol")]
     sampler: String,
+    /// Sample the sky explicitly and combine it with BxDF sampling. Use off for BxDF-only replay.
+    #[arg(long, value_parser = ["on", "off"], default_value = "on")]
+    environment_mis: String,
     /// Capture seed, or the initial seed for a measurement
     #[arg(long, default_value_t = 0)]
     seed: u32,
@@ -57,6 +60,7 @@ impl Options {
                 PathSampler::OwenSobol
             },
             seed: self.seed,
+            environment_mis: self.environment_mis == "on",
         }
     }
 }
@@ -78,8 +82,8 @@ enum Action {
     #[command(
         after_long_help = "Writes metrics.csv, trials.csv, reference.pfm and one PFM per trial.\n\
         Trials occupy disjoint sample ranges in SPP list order. The reference follows all trials.\n\
-        Sobol trials and the reference use separate scrambles. Replay using the sampler, first_sample,\n\
-        spp and seed recorded for that image in trials.csv or run.json.\n\
+        Sobol trials and the reference use separate scrambles. Match sampler and environment MIS in\n\
+        run.json, then use each image's first_sample, spp and seed from trials.csv or run.json.\n\
         RMSE pools squared RGB errors over pixels and trials. Variance averages the per-channel,\n\
         per-pixel sample variance across trials (denominator N-1). No exposure or tone mapping.\n\n\
         Example: path_tracing measure --scene materials --model all --spp 16,64 --trials 8 --reference-spp 4096"
@@ -193,6 +197,7 @@ fn execute(matches: clap::ArgMatches) -> Result<()> {
         max_bounces,
         first_sample,
         sampler,
+        environment_mis: _,
         seed,
         output,
     } = options;
@@ -243,7 +248,7 @@ fn execute(matches: clap::ArgMatches) -> Result<()> {
             "shader_debug": ShaderOptions::debug_from_env()?,
             "scene": scene, "width": width, "height": height, "max_bounces": max_bounces,
             "first_sample": first_sample, "multiple_scattering": lighting.multiple_scattering,
-            "sampler": sampler, "seed": seed,
+            "sampler": sampler, "seed": seed, "environment_mis": batch.sampling.environment_mis,
             "camera": {"position": camera.position().to_array(), "forward": camera.forward().to_array(),
                 "projection": camera.projection().to_cols_array()},
             "directional": {"direction_to_light": light.direction_to_light.to_array(),
@@ -345,6 +350,7 @@ mod tests {
             ["capture", "--max-bounces", "9"],
             ["capture", "--spp", "0"],
             ["capture", "--sampler", "random"],
+            ["measure", "--environment-mis", "maybe"],
             ["measure", "--seed", "4294967296"],
             ["measure", "--spp", "4,0"],
             ["measure", "--trials", "1"],
@@ -399,7 +405,7 @@ mod tests {
         let sweep = run(
             "measure",
             "all",
-            &["--trials", "2", "--reference-spp", "64"],
+            &["--trials", "2", "--reference-spp", "4096", "--gpu-time"],
         )?;
         for key in [
             "scene",
@@ -413,6 +419,7 @@ mod tests {
             "multiple_scattering",
             "max_bounces",
             "sampler",
+            "environment_mis",
             "seed",
         ] {
             assert_eq!(lit[key], sweep[key], "{key}");
@@ -425,6 +432,7 @@ mod tests {
         assert_eq!(lit["exposure"], 1.0);
         assert_eq!(lit["tone_mapping"], "ACES");
         assert_eq!(lit["multiple_scattering"], true);
+        assert_eq!(lit["environment_mis"], true);
         assert!(sweep["results"][0]["variance"].as_f64().unwrap() > 0.0);
         assert!(
             fs::read(format!("{root}/capture/capture.pfm"))?
@@ -466,6 +474,8 @@ mod tests {
                 "257",
                 "--seed",
                 "19",
+                "--environment-mis",
+                "off",
                 "--gpu-time",
             ],
         )?;
@@ -473,6 +483,7 @@ mod tests {
             serde_json::from_slice(&fs::read(measure.join("run.json"))?)?;
         assert_eq!(manifest["reference"]["first_sample"], 275);
         assert_eq!(manifest["sampler"], "sobol");
+        assert_eq!(manifest["environment_mis"], false);
         assert_eq!(manifest["reference"]["seed"], 283);
         assert_eq!(manifest["gpu_time"], true);
         let rows = fs::read_to_string(measure.join("trials.csv"))?;
@@ -520,6 +531,8 @@ mod tests {
                     spp,
                     "--seed",
                     seed,
+                    "--environment-mis",
+                    "off",
                 ],
             )?;
             let hdr = fs::read(capture.join("capture.pfm"))?;

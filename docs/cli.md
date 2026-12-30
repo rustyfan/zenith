@@ -99,7 +99,8 @@ cargo run -q -p zenith-sandbox --example path_tracing -- validate
 | `--width`, `--height` | Positive pixel dimensions, default 320 × 180 |
 | `--max-bounces` | 1–8, default 8 |
 | `--first-sample` | Zero-based starting index, default 0. All sample indices must fit in `u32`. |
-| `--sampler` | `sobol` (default, Owen-scrambled) or `pcg` (original sampler). Use `--sampler pcg --seed 0` to replay older captures. |
+| `--sampler` | `sobol` (default, Owen-scrambled) or `pcg` (original sampler). Use `--sampler pcg --seed 0 --environment-mis off` for captures predating the sampler option. |
+| `--environment-mis` | `on` (default) or `off`. On adds one sky sample at each surface bounce and combines it with BxDF sampling using MIS. Off replays the previous BxDF-only sky estimator. The camera background and directional light are unchanged. |
 | `--seed` | Unsigned 32-bit seed, default 0. For measurements this is the initial seed. |
 | `--gpu-time` | `measure` only, off by default. Requires GPU timestamps. Sums the `path_tracing` passes in milliseconds for each trial, excluding image readback and file output. |
 | `--spp` | Samples per pixel. `capture` takes one positive integer (default 16). `measure` takes distinct positive integers (default `16,32,64,128`). |
@@ -116,7 +117,7 @@ In `cargo run -p zenith-sandbox --example world`, open **Controls**, select **Ma
 
 Trials use disjoint sample ranges in SPP list order. The reference follows all trials. Each Sobol trial and the reference use a separate scramble. Its seed equals the initial seed plus the sample offset from the start of the run, wrapping at 2³². PCG keeps the same seed for all ranges. Splitting a single image across GPU dispatches preserves its seed.
 
-`trials.csv` records each trial's starting index, RMSE, PFM path, seed, mean linear luminance and optional `gpu_ms`. To reproduce a trial with `capture`, match the scene, dimensions, bounce limit, shader settings and `--sampler` in `run.json`, then pass that row's `--first-sample`, `--spp` and `--seed`. To reproduce the reference, use the corresponding values in `run.json` under `reference`.
+`trials.csv` records each trial's starting index, RMSE, PFM path, seed, mean linear luminance and optional `gpu_ms`. To reproduce a trial with `capture`, match the scene, dimensions, bounce limit, shader settings and `--sampler` in `run.json`. Set `--environment-mis on` when `environment_mis` is true and `off` when false or absent. Pass that row's `--first-sample`, `--spp` and `--seed`. To reproduce the reference, use the corresponding values in `run.json` under `reference`.
 
 To compare two existing [material captures](../skills/references/path-tracing-materials.md#matched-runs), check the settings and sample ranges in both manifests, then run the following command.
 

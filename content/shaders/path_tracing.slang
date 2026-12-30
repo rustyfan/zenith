@@ -5,6 +5,7 @@ import brdf.opaque;
 import raytracing.scene;
 import raytracing.surface_bxdf;
 import raytracing.sampling;
+import raytracing.environment;
 
 struct Root {
     ViewData* view;
@@ -27,6 +28,8 @@ struct Root {
     uint* sobol_directions;
     uint use_sobol;
     uint seed;
+    float* environment_cdf;
+    uint environment_size;
 };
 #include "zenith_root.slang"
 
@@ -62,30 +65,48 @@ func path_environment(float3 direction) -> float3 {
 
 struct PathScatter {
     float3 direct;
+    float3 sky;
     float3 direction;
     float3 weight;
+    float pdf;
 };
 
-func scatter<T : IBxDF>(T bxdf, float3 geometric_normal, bool lit, BxDFSampleInput input) -> PathScatter {
+func scatter<T : IBxDF>(T bxdf, float3 geometric_normal, bool lit,
+                        EnvironmentSample sky, BxDFSampleInput input) -> PathScatter {
     PathScatter result = {};
     if (lit) {
         result.direct = evaluate_direct(bxdf, root.direction_to_light.xyz, root.light_radiance.xyz);
     }
+    if (sky.pdf > 0.0) {
+        let query = BxDFQuery(sky.direction);
+        let weight = power_heuristic(sky.pdf, bxdf.pdf(query));
+        result.sky = bxdf.eval(query) * path_environment(sky.direction) * (weight / sky.pdf);
+    }
     let sampled = bxdf.sample(input);
     if (sampled.pdf > 0.0 && dot(geometric_normal, sampled.direction) > 0.0) {
         result.direction = sampled.direction;
+        result.pdf = sampled.pdf;
         result.weight = bxdf.eval(BxDFQuery(sampled.direction)) / sampled.pdf;
     }
     return result;
 }
 
-func integrate_path(RayDesc ray, inout uint state, SobolPoint point) -> float3 {
+func integrate_path<let mis : bool>(RayDesc ray, inout uint state, SobolPoint point) -> float3 {
     float3 radiance = 0.0;
     float3 throughput = 1.0;
+    let environment = EnvironmentDistribution(root.environment_cdf, root.environment_size);
+    let sample_sky = mis && environment.available();
+    uint sky_state = path_hash(state ^ 0x85ebca6bu);
+    float previous_pdf = 0.0;
     for (uint bounce = 0; bounce <= root.max_bounces; ++bounce) {
         let payload = trace_path_ray(ray, 0);
         if (payload.instance_index == 0xffffffff) {
-            radiance += throughput * path_environment(ray.Direction);
+            // Only an escape after scattering competes with the last sky sample.
+            if (sample_sky && bounce > 0) {
+                radiance += throughput * path_environment(ray.Direction) * power_heuristic(previous_pdf, environment.pdf(ray.Direction));
+            } else {
+                radiance += throughput * path_environment(ray.Direction);
+            }
             break;
         }
         let surface = load_opaque_surface(root.instances, payload.instance_index, payload.primitive_index, payload.barycentrics, ray.Direction);
@@ -103,17 +124,35 @@ func integrate_path(RayDesc ray, inout uint state, SobolPoint point) -> float3 {
             ray.Direction = l;
             lit = path_visibility(ray);
         }
+        EnvironmentSample sky = {};
+        if (sample_sky) {
+            float2 xi;
+            if (root.use_sobol != 0) { xi = point.environment(bounce); }
+            else {
+                xi.x = path_random(sky_state);
+                xi.y = path_random(sky_state);
+            }
+            let light = environment.sample(xi);
+            if (dot(surface.normal, light.direction) > 0.0 && dot(surface.geometric_normal, light.direction) > 0.0) {
+                sky = light;
+            }
+        }
         float3 u;
         if (root.use_sobol != 0) { u = point.bxdf(bounce); }
         else { u = path_random3(state); }
         let input = BxDFSampleInput(u.xy, u.z);
         PathScatter step;
         if (surface.coat_weight > 0.0) {
-            step = scatter(surface.coated_bxdf(base), surface.geometric_normal, lit, input);
+            step = scatter(surface.coated_bxdf(base), surface.geometric_normal, lit, sky, input);
         } else {
-            step = scatter(base, surface.geometric_normal, lit, input);
+            step = scatter(base, surface.geometric_normal, lit, sky, input);
         }
         radiance += throughput * step.direct;
+        if (sky.pdf > 0.0) {
+            ray.Direction = sky.direction;
+            if (path_visibility(ray)) { radiance += throughput * step.sky; }
+        }
+        previous_pdf = step.pdf;
         throughput *= step.weight;
         if (!all(isfinite(throughput)) || !any(throughput > 0.0)) { break; }
         ray.Direction = step.direction;
@@ -121,8 +160,7 @@ func integrate_path(RayDesc ray, inout uint state, SobolPoint point) -> float3 {
     return radiance;
 }
 
-[shader("raygeneration")]
-void raygen() {
+func render_pixel<let mis : bool>() {
     let pixel = DispatchRaysIndex().xy;
     let extent = DispatchRaysDimensions().xy;
     let pixel_index = pixel.x + pixel.y * extent.x;
@@ -142,7 +180,7 @@ void raygen() {
         ray.Direction = normalize(world.xyz / world.w - ray.Origin);
         ray.TMin = 0.0;
         ray.TMax = 1e30;
-        sum += integrate_path(ray, state, point);
+        sum += integrate_path<mis>(ray, state, point);
     }
     RWTexture2D<float4> output = ResourceDescriptorHeap[NonUniformResourceIndex(root.output)];
     let batch_mean = sum / float(root.sample_count);
@@ -152,6 +190,17 @@ void raygen() {
         mean = lerp(output[pixel].rgb, batch_mean, weight);
     }
     output[pixel] = float4(mean, 1.0);
+}
+
+// Keep the historical BxDF-only estimator independently compiled for exact replays.
+[shader("raygeneration")]
+void raygen() {
+    render_pixel<false>();
+}
+
+[shader("raygeneration")]
+void raygen_mis() {
+    render_pixel<true>();
 }
 
 [shader("miss")]
