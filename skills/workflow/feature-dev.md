@@ -70,4 +70,10 @@ Reuse results from checks covering both purposes. Compare with baselines under m
 
 For failures in either stage, return to step 6 for in-scope fixes. Preserve acceptance criteria and rerun only invalidated checks.
 
-Report evidence per item. Mark only passes `[x]`. Explain failures and label skipped or blocked checks unverified. Complete the corresponding TODO only when all required checks pass.
+Report evidence per item. Mark only passes `[x]`. Explain failures and label skipped or blocked checks unverified.
+
+## 9. Commit the feature locally
+
+Once all required checks pass, create exactly one commit for the feature on the current local development branch before starting the next feature. Review the diff to include only this feature's changes. Preserve unrelated staged and unstaged work.
+
+Verify the commit before marking the feature and its corresponding TODO complete. Report the branch and short commit hash. Push only when the user explicitly requests it for the current task.
