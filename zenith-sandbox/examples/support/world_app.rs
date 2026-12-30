@@ -30,7 +30,7 @@ use zenith::core::input::InputActionMapper;
 use zenith::core::log;
 #[cfg(test)]
 use zenith::renderer::RenderMode;
-use zenith::renderer::{DebugMode, SceneStatus, WorldRenderer};
+use zenith::renderer::{DebugMode, PathTracingSettings, SceneStatus, WorldRenderer};
 use zenith::rendergraph::RenderGraphBuilder;
 use zenith::rhi::{Descriptors, Gpu};
 use zenith::{App, Args, RenderContext, RenderableApp};
@@ -123,7 +123,7 @@ impl WorldApp {
         renderer.set_debug_mode(self.debug_mode);
         materials::set_standard(renderer)?;
         let mut settings = renderer.path_tracing_settings();
-        settings.max_bounces = 8;
+        settings.max_bounces = PathTracingSettings::default().max_bounces;
         renderer.set_path_tracing(settings)?;
         renderer.reset_path_tracing();
         Ok(())

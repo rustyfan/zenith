@@ -228,8 +228,14 @@ fn scene_toggle_preserves_cameras_and_uploaded_scenes() -> anyhow::Result<()> {
         renderer.set_lighting(lighting)?;
         renderer
             .set_post_processing(zenith::renderer::PostProcessingSettings { exposure: 0.25 })?;
+        let mut settings = renderer.path_tracing_settings();
+        assert_eq!(settings.max_bounces, 4);
+        settings.max_bounces = 8;
+        renderer.set_path_tracing(settings)?;
         app.reset_materials()?;
-        let lighting = app.world_renderer.as_ref().unwrap().lighting_settings();
+        let renderer = app.world_renderer.as_ref().unwrap();
+        assert_eq!(renderer.path_tracing_settings().max_bounces, 4);
+        let lighting = renderer.lighting_settings();
         assert_eq!(lighting.directional.intensity, 1.0);
         assert_eq!(lighting.sky_intensity, 1.0);
         assert!(lighting.multiple_scattering);

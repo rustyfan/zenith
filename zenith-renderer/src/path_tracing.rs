@@ -12,6 +12,7 @@ use zenith_rhi::*;
 mod environment;
 mod sobol;
 
+const DEFAULT_BOUNCES: u32 = 4;
 const MAX_BOUNCES: u32 = 8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,7 +59,7 @@ impl Default for PathTracingSettings {
         Self {
             target_spp: 256,
             samples_per_frame: 1,
-            max_bounces: MAX_BOUNCES,
+            max_bounces: DEFAULT_BOUNCES,
             sampling: PathSampling::default(),
         }
     }
@@ -91,7 +92,7 @@ impl Default for PathTracingBatch {
         Self {
             first_sample: 0,
             sample_count: 1,
-            max_bounces: MAX_BOUNCES,
+            max_bounces: DEFAULT_BOUNCES,
             sampling: PathSampling::default(),
         }
     }

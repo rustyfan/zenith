@@ -32,7 +32,7 @@ struct Options {
     #[arg(long, default_value_t = HEIGHT, value_parser = clap::value_parser!(u32).range(1..))]
     height: u32,
     /// Maximum path bounces, from 1 to 8
-    #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..=8))]
+    #[arg(long, default_value_t = PathTracingBatch::default().max_bounces, value_parser = clap::value_parser!(u32).range(1..=8))]
     max_bounces: u32,
     /// First zero-based sample index. All indices in the run must fit in u32.
     #[arg(long, default_value_t = 0)]
@@ -432,6 +432,7 @@ mod tests {
         assert_eq!(lit["exposure"], 1.0);
         assert_eq!(lit["tone_mapping"], "ACES");
         assert_eq!(lit["multiple_scattering"], true);
+        assert_eq!(lit["max_bounces"], 4);
         assert_eq!(lit["environment_mis"], true);
         assert!(sweep["results"][0]["variance"].as_f64().unwrap() > 0.0);
         assert!(

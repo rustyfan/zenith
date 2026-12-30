@@ -97,7 +97,7 @@ cargo run -q -p zenith-sandbox --example path_tracing -- validate
 | `--scene` | `materials` (default), `room` (colored room), `living-room-2` or `cerberus`, each with a fixed camera and lighting |
 | `--model` | Only for `materials`. Choose `lit` (default) or `all` for the complete sweep. Both produce one Lit page today. |
 | `--width`, `--height` | Positive pixel dimensions, default 320 × 180 |
-| `--max-bounces` | 1–8, default 8 |
+| `--max-bounces` | 1–8, default 4 |
 | `--first-sample` | Zero-based starting index, default 0. All sample indices must fit in `u32`. |
 | `--sampler` | `sobol` (default, Owen-scrambled) or `pcg` (original sampler). Use `--sampler pcg --seed 0 --environment-mis off` for captures predating the sampler option. |
 | `--environment-mis` | `on` (default) or `off`. On adds one sky sample at each surface bounce and combines it with BxDF sampling using MIS. Off replays the previous BxDF-only sky estimator. The camera background and directional light are unchanged. |
