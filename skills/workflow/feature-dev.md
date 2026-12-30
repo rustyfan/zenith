@@ -2,6 +2,8 @@
 
 Develop one independently testable feature. Keep plans in the conversation unless the user requests a file.
 
+**Avoid premature optimization.** Unless performance optimization is an explicit goal, limit performance work to measuring and reporting the feature's impact. Compare the baseline and implementation under matching conditions. Report both values and the delta, including any slowdown. Do not tune the implementation in response to these measurements.
+
 ## 1. Clarify requirements
 
 State current and desired behavior, constraints and exclusions. Define observable acceptance criteria, including relevant failures. Clarify only gaps that affect a decision.
@@ -18,11 +20,25 @@ Cover all criteria and credible risks, including relevant boundaries. Prefer the
 
 Consult the [example index](../../docs/testing.md) only when choosing examples. Run the full suite only when shared impact cannot be bounded or the user requests it.
 
-## 3. Check feasibility (optional)
+## 3. Assess feasibility and choose a path
 
-Let the user decide whether to run this step. If they have not already chosen, briefly explain what the analysis would check, ask whether to run or skip it, and wait for their answer. Run feasibility checks only with explicit user approval. If skipped, go directly to step 4.
+### 3.1 Assess impact and difficulty
 
-Define a pass condition for each assumption that could invalidate the design. Start with existing code, documentation or comparable measurements. If needed, run a small, isolated, reversible experiment with a time limit. Record evidence, conditions and limits.
+For each feature, assess both dimensions before running experiments. Scale the depth of the assessment to the change.
+
+- **Impact** — Trace affected callers, shared contracts, state and data. Identify the users or results exposed to a failure and how easily it can be reversed.
+- **Difficulty** — Identify unfamiliar algorithms, integration constraints and uncertain assumptions. Check what existing code, tests and measurements already establish and how easily remaining failures can be detected.
+
+### 3.2 Assess risk and confirm the user's choice
+
+Use impact to estimate the consequences of failure and difficulty to estimate its likelihood. Give a brief risk judgment with reasons, the most consequential uncertainty and a recommendation.
+
+- Recommend **direct implementation** when risks are bounded and the planned acceptance tests can catch failures cheaply.
+- Recommend a **small sandbox demo** when an unresolved assumption could invalidate the design or cause costly rework. State the specific question, pass condition, isolation boundary, time limit and how the result would change the decision.
+
+Present both paths and let the user choose. If the user has already chosen a path for this proposal, honor it. Otherwise wait for their choice. The risk assessment is required on both paths. Direct implementation proceeds through steps 4 and 5 without a demo.
+
+Run a demo only with explicit approval. Keep it isolated and reversible, use the [engine measurement principles](../1.principle.md#engine-measurements) for engine data, and record evidence, conditions and limits.
 
 - **Feasible** — All critical assumptions hold. Proceed to review.
 - **Infeasible** — A critical assumption fails. Revise the design (step 2) or clarify conflicting requirements (step 1).
@@ -30,13 +46,13 @@ Define a pass condition for each assumption that could invalidate the design. St
 
 ## 4. Review the proposal
 
-Check for simpler options, missed callers and coverage gaps. Present the recommendation, impact and test checklist together. Include feasibility findings if the analysis ran. If it was skipped, flag any unverified assumptions that could affect the decision.
+Check for simpler options, missed callers and coverage gaps. Present the recommendation, risk assessment and test checklist together. Include demo findings if available. Flag any unverified assumptions that could affect the decision.
 
 ## 5. Get user confirmation
 
-After presenting the proposal, ask the user to approve it or request changes. Stop and wait for explicit approval of the current proposal before implementation. The initial feature request, general delegation and the decision to run or skip feasibility analysis do not count as proposal approval.
+After presenting the proposal, obtain explicit approval of the current proposal before implementation. The user can approve the reviewed proposal and choose direct implementation in one reply. The initial feature request, general delegation or a choice about the demo alone does not approve the proposal.
 
-For changes, revisit step 1 for requirements and step 2 for design or coverage gaps. Ask before extending feasibility analysis to new assumptions. Repeat only affected checks and reviews, summarize the changes and present the revised proposal for explicit user approval.
+For changes, revisit step 1 for requirements and step 2 for design or coverage gaps. Reassess affected risks and ask before extending a demo to new assumptions. Repeat only affected checks and reviews, summarize the changes and present the revised proposal for explicit user approval.
 
 ## 6. Implement
 
