@@ -9,6 +9,10 @@ use std::sync::{
 use zenith_rendergraph::{ImageId, RenderGraphBuilder};
 use zenith_rhi::*;
 
+mod sobol;
+
+const MAX_BOUNCES: u32 = 8;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RenderMode {
     #[default]
@@ -16,11 +20,25 @@ pub enum RenderMode {
     PathTracing,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PathSampler {
+    Pcg,
+    #[default]
+    OwenSobol,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PathSampling {
+    pub sampler: PathSampler,
+    pub seed: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PathTracingSettings {
     pub target_spp: u32,
     pub samples_per_frame: u32,
     pub max_bounces: u32,
+    pub sampling: PathSampling,
 }
 
 impl Default for PathTracingSettings {
@@ -28,7 +46,8 @@ impl Default for PathTracingSettings {
         Self {
             target_spp: 256,
             samples_per_frame: 1,
-            max_bounces: 8,
+            max_bounces: MAX_BOUNCES,
+            sampling: PathSampling::default(),
         }
     }
 }
@@ -52,6 +71,7 @@ pub struct PathTracingBatch {
     pub first_sample: u32,
     pub sample_count: u32,
     pub max_bounces: u32,
+    pub sampling: PathSampling,
 }
 
 impl Default for PathTracingBatch {
@@ -59,7 +79,8 @@ impl Default for PathTracingBatch {
         Self {
             first_sample: 0,
             sample_count: 1,
-            max_bounces: 8,
+            max_bounces: MAX_BOUNCES,
+            sampling: PathSampling::default(),
         }
     }
 }
@@ -75,8 +96,8 @@ impl PathTracingBatch {
             "invalid path tracing sample range"
         );
         ensure!(
-            (1..=8).contains(&self.max_bounces),
-            "path tracing requires 1 to 8 bounces"
+            (1..=MAX_BOUNCES).contains(&self.max_bounces),
+            "path tracing requires 1 to {MAX_BOUNCES} bounces"
         );
         Ok(())
     }
@@ -102,6 +123,9 @@ struct PathTracingRoot {
     ray_bias: f32,
     multiple_scattering: u32,
     accumulate: u32,
+    sobol_directions: GpuAddress,
+    use_sobol: u32,
+    seed: u32,
 }
 
 #[derive(PartialEq)]
@@ -114,6 +138,7 @@ struct AccumulationParameters {
     ray_bias: f32,
     multiple_scattering: bool,
     max_bounces: u32,
+    sampling: PathSampling,
 }
 
 struct Accumulation {
@@ -127,6 +152,7 @@ struct Accumulation {
 
 pub(crate) struct PathTracingRenderer {
     table: Arc<ShaderBindingTable>,
+    sobol_directions: Arc<Memory>,
     sampler: Arc<Sampler>,
     accumulation: Option<Accumulation>,
 }
@@ -166,6 +192,7 @@ impl PathTracingRenderer {
         })?;
         Ok(Self {
             accumulation: None,
+            sobol_directions: sobol::upload(gpu)?,
             table: gpu.shader_binding_table(
                 &pipeline,
                 &ShaderBindingTableDesc {
@@ -200,7 +227,9 @@ impl PathTracingRenderer {
                 && desc.samples == vk::SampleCountFlags::TYPE_1,
             "invalid path tracing output"
         );
+        let directions = builder.import_buffer(self.sobol_directions.clone());
         let mut uses = vec![
+            directions.read(Access::RAY_TRACING_READ),
             if accumulate && batch.first_sample > 0 {
                 output.read_write(Access {
                     stages: Access::RAY_TRACING_WRITE.stages,
@@ -252,6 +281,7 @@ impl PathTracingRenderer {
         builder.pass("path_tracing", uses, move |ctx| {
             scene.retain(ctx.commands)?;
             let view = ctx.arguments(&view)?;
+            let directions = ctx.buffer(directions)?;
             let data = PathTracingRoot {
                 view: view.address(),
                 instances: scene
@@ -282,6 +312,9 @@ impl PathTracingRenderer {
                 ray_bias: lighting.shadows.bias,
                 multiple_scattering: u32::from(lighting.multiple_scattering),
                 accumulate: u32::from(accumulate),
+                sobol_directions: directions.address(),
+                use_sobol: u32::from(batch.sampling.sampler == PathSampler::OwenSobol),
+                seed: batch.sampling.seed,
             };
             let root = ctx.arguments(&data)?;
             unsafe {
@@ -289,7 +322,7 @@ impl PathTracingRenderer {
                     &table,
                     &root,
                     [desc.extent.width, desc.extent.height, 1],
-                    &[view],
+                    &[view, directions],
                     &[],
                 )
             }
@@ -335,6 +368,7 @@ impl PathTracingRenderer {
             ray_bias: lighting.shadows.bias,
             multiple_scattering: lighting.multiple_scattering,
             max_bounces: settings.max_bounces,
+            sampling: settings.sampling,
         };
         let mut desc = TextureDesc::color(width, height, Self::COLOR_FORMAT);
         desc.usage = vk::ImageUsageFlags::STORAGE
@@ -392,6 +426,7 @@ impl PathTracingRenderer {
                     first_sample,
                     sample_count,
                     max_bounces: settings.max_bounces,
+                    sampling: settings.sampling,
                 },
                 output,
                 true,

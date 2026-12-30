@@ -11,6 +11,7 @@ use zenith_asset::{
 
 mod integration;
 mod progressive;
+mod sampling;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

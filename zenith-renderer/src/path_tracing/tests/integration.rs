@@ -320,6 +320,7 @@ fn path_integrator_resolves_visibility_environment_energy_and_bounces() -> Resul
             first_sample: 0,
             sample_count: 1,
             max_bounces: 1,
+            ..Default::default()
         };
         let color = Vec3::new(4.0, 1.0, 0.125);
         let pixels: Vec<[f32; 4]> = [4.0, 1.0, 0.125, 1.0]

@@ -33,6 +33,14 @@ impl LinearImage {
         &self.pixels
     }
 
+    pub fn mean_luminance(&self) -> f64 {
+        self.pixels
+            .iter()
+            .map(|&[r, g, b]| 0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b))
+            .sum::<f64>()
+            / self.pixels.len() as f64
+    }
+
     pub fn rmse(&self, other: &Self) -> Result<f64> {
         ensure!(
             self.dimensions() == other.dimensions(),
@@ -112,6 +120,7 @@ mod tests {
     #[test]
     fn pooled_rmse_and_unbiased_variance_are_per_pixel_and_channel() -> Result<()> {
         let reference = LinearImage::new(2, 1, vec![[0.0; 3], [10.0; 3]])?;
+        assert!((reference.mean_luminance() - 5.0).abs() < 1e-12);
         let mut stats = ImageStatistics::new(&reference);
         assert!(stats.metrics().is_err());
         assert_eq!(stats.add(&reference)?, 0.0);

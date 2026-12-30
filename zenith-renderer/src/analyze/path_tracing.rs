@@ -1,5 +1,5 @@
 use super::{readback::ImageReadback, FrameCapture, ImageMetrics, ImageStatistics, LinearImage};
-use crate::{PathTracingBatch, RenderMode, WorldRenderer};
+use crate::{PathSampler, PathSampling, PathTracingBatch, RenderMode, WorldRenderer};
 use anyhow::{ensure, Context, Result};
 use std::{
     fs::File,
@@ -18,9 +18,26 @@ pub struct MeasurementPlan {
     pub first_sample: u32,
     pub reference_spp: u32,
     pub max_bounces: u32,
+    pub sampling: PathSampling,
+    pub profile_gpu: bool,
 }
 
 impl MeasurementPlan {
+    fn batch(&self, first_sample: u32, sample_count: u32) -> PathTracingBatch {
+        let mut sampling = self.sampling;
+        // Disjoint blocks of one Sobol sequence are still correlated. Give each
+        // trial and the reference their own scramble, stable across dispatches.
+        if sampling.sampler == PathSampler::OwenSobol {
+            sampling.seed = sampling.seed.wrapping_add(first_sample - self.first_sample);
+        }
+        PathTracingBatch {
+            first_sample,
+            sample_count,
+            max_bounces: self.max_bounces,
+            sampling,
+        }
+    }
+
     pub fn reference_batch(&self) -> Result<PathTracingBatch> {
         ensure!(
             self.trials >= 2,
@@ -38,11 +55,7 @@ impl MeasurementPlan {
                 .and_then(|n| first.checked_add(n))
                 .context("path tracing trial sample range overflow")?;
         }
-        let reference = PathTracingBatch {
-            first_sample: first,
-            sample_count: self.reference_spp,
-            max_bounces: self.max_bounces,
-        };
+        let reference = self.batch(first, self.reference_spp);
         reference.validate().context("invalid reference batch")?;
         Ok(reference)
     }
@@ -92,7 +105,16 @@ impl<'a> PathTracingAnalysis<'a> {
     }
 
     pub fn render(&mut self, batch: PathTracingBatch) -> Result<LinearImage> {
+        Ok(self.render_batch(batch, false)?.0)
+    }
+
+    fn render_batch(
+        &mut self,
+        batch: PathTracingBatch,
+        profile: bool,
+    ) -> Result<(LinearImage, f64)> {
         batch.validate()?;
+        let mut gpu_ms = 0.0;
         let mut sum = Vec::<[f64; 3]>::new();
         let mut done = 0;
         while done < batch.sample_count {
@@ -110,10 +132,19 @@ impl<'a> PathTracingAnalysis<'a> {
                 },
             )?;
             let readback = ImageReadback::record(&mut graph, hdr)?;
-            graph.record()?.submit()?.wait(60_000_000_000)?;
+            let (commands, timings) = graph.record_profiled(profile)?;
+            commands.submit()?.wait(60_000_000_000)?;
+            if let Some(timings) = timings {
+                let (_, ms) = timings
+                    .read()?
+                    .into_iter()
+                    .find(|(name, _)| name == "path_tracing")
+                    .context("missing path tracing GPU timing")?;
+                gpu_ms += ms;
+            }
             let image = readback.radiance()?;
             if count == batch.sample_count {
-                return Ok(image);
+                return Ok((image, gpu_ms));
             }
             if done == 0 {
                 sum.resize(image.pixels().len(), [0.0; 3]);
@@ -131,7 +162,7 @@ impl<'a> PathTracingAnalysis<'a> {
             .into_iter()
             .map(|rgb| rgb.map(|total| (total / f64::from(batch.sample_count)) as f32))
             .collect();
-        LinearImage::new(self.width, self.height, pixels)
+        Ok((LinearImage::new(self.width, self.height, pixels)?, gpu_ms))
     }
 
     pub fn capture(&mut self, batch: PathTracingBatch, stem: &Path) -> Result<LinearImage> {
@@ -169,24 +200,33 @@ impl<'a> PathTracingAnalysis<'a> {
             .render(reference_batch)
             .context("rendering reference image")?;
         reference.save_pfm(&directory.join("reference.pfm"))?;
-        writeln!(trials, "spp,trial,first_sample,rmse,image")?;
+        writeln!(
+            trials,
+            "spp,trial,first_sample,rmse,image,seed,mean_luminance,gpu_ms"
+        )?;
         let mut first_sample = plan.first_sample;
         let mut results = Vec::with_capacity(plan.spp.len());
         for &spp in &plan.spp {
             let mut stats = ImageStatistics::new(&reference);
             for trial in 0..plan.trials {
-                let batch = PathTracingBatch {
-                    first_sample,
-                    sample_count: spp,
-                    max_bounces: plan.max_bounces,
-                };
-                let image = self
-                    .render(batch)
+                let batch = plan.batch(first_sample, spp);
+                let (image, gpu_ms) = self
+                    .render_batch(batch, plan.profile_gpu)
                     .with_context(|| format!("{spp} SPP trial {trial}"))?;
                 let error = stats.add(&image)?;
                 let name = format!("spp-{spp}-trial-{trial}.pfm");
                 image.save_pfm(&directory.join(&name))?;
-                writeln!(trials, "{spp},{trial},{first_sample},{error},{name}")?;
+                let time = if plan.profile_gpu {
+                    gpu_ms.to_string()
+                } else {
+                    String::new()
+                };
+                writeln!(
+                    trials,
+                    "{spp},{trial},{first_sample},{error},{name},{},{},{time}",
+                    batch.sampling.seed,
+                    image.mean_luminance()
+                )?;
                 first_sample += spp;
             }
             results.push(stats.metrics()?);
@@ -228,8 +268,16 @@ mod tests {
             first_sample: u32::MAX - 16,
             reference_spp: 2,
             max_bounces: 8,
+            sampling: PathSampling::default(),
+            profile_gpu: false,
         };
         assert_eq!(plan.reference_batch()?.first_sample, u32::MAX - 1);
+        plan.sampling.seed = u32::MAX;
+        assert_eq!(plan.batch(plan.first_sample, 1).sampling.seed, u32::MAX);
+        assert_eq!(plan.batch(plan.first_sample + 1, 1).sampling.seed, 0);
+        assert_eq!(plan.reference_batch()?.sampling.seed, 14);
+        plan.sampling.sampler = PathSampler::Pcg;
+        assert_eq!(plan.reference_batch()?.sampling.seed, u32::MAX);
         plan.reference_spp = 3;
         assert!(plan.reference_batch().is_err());
         plan.reference_spp = 0;

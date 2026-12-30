@@ -18,7 +18,9 @@ pub use gpu_assets::AssetUploadStats;
 pub use hair::HairSettings;
 pub use lighting::{DirectionalLight, LightingSettings, ShadowSettings};
 pub use neural_material::{NeuralBackend, NeuralMaterialRenderer, NeuralMaterialSettings};
-pub use path_tracing::{PathTracingBatch, PathTracingScene, PathTracingSettings, RenderMode};
+pub use path_tracing::{
+    PathSampler, PathSampling, PathTracingBatch, PathTracingScene, PathTracingSettings, RenderMode,
+};
 pub use post_processing::PostProcessingSettings;
 pub use triangle::TriangleRenderer;
 pub use world::{DebugMode, SceneStatus, WorldRenderer};

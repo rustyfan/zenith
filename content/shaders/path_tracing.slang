@@ -24,6 +24,9 @@ struct Root {
     float ray_bias;
     uint multiple_scattering;
     uint accumulate;
+    uint* sobol_directions;
+    uint use_sobol;
+    uint seed;
 };
 #include "zenith_root.slang"
 
@@ -76,7 +79,7 @@ func scatter<T : IBxDF>(T bxdf, float3 geometric_normal, bool lit, BxDFSampleInp
     return result;
 }
 
-func integrate_path(RayDesc ray, inout uint state) -> float3 {
+func integrate_path(RayDesc ray, inout uint state, SobolPoint point) -> float3 {
     float3 radiance = 0.0;
     float3 throughput = 1.0;
     for (uint bounce = 0; bounce <= root.max_bounces; ++bounce) {
@@ -100,7 +103,9 @@ func integrate_path(RayDesc ray, inout uint state) -> float3 {
             ray.Direction = l;
             lit = path_visibility(ray);
         }
-        let u = path_random3(state);
+        float3 u;
+        if (root.use_sobol != 0) { u = point.bxdf(bounce); }
+        else { u = path_random3(state); }
         let input = BxDFSampleInput(u.xy, u.z);
         PathScatter step;
         if (surface.coat_weight > 0.0) {
@@ -123,8 +128,12 @@ void raygen() {
     let pixel_index = pixel.x + pixel.y * extent.x;
     float3 sum = 0.0;
     for (uint sample = 0; sample < root.sample_count; ++sample) {
-        uint state = path_hash(pixel_index ^ path_hash(root.first_sample + sample));
-        let jitter = path_random3(state).xy;
+        let index = root.first_sample + sample;
+        let point = SobolPoint.new(root.sobol_directions, pixel_index, index, root.seed);
+        uint state = path_hash(pixel_index ^ path_hash(index) ^ (root.seed * 0x9e3779b9u));
+        float2 jitter;
+        if (root.use_sobol != 0) { jitter = point.jitter(); }
+        else { jitter = path_random3(state).xy; }
         let uv = (float2(pixel) + jitter) / float2(extent);
         let clip = float4((uv - 0.5) * float2(2.0, -2.0), 1.0, 1.0);
         let world = mul(root.view->inv_view_proj, clip);
@@ -133,7 +142,7 @@ void raygen() {
         ray.Direction = normalize(world.xyz / world.w - ray.Origin);
         ray.TMin = 0.0;
         ray.TMax = 1e30;
-        sum += integrate_path(ray, state);
+        sum += integrate_path(ray, state, point);
     }
     RWTexture2D<float4> output = ResourceDescriptorHeap[NonUniformResourceIndex(root.output)];
     let batch_mean = sum / float(root.sample_count);

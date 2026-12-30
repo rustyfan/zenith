@@ -317,6 +317,7 @@ fn scene_toggle_preserves_cameras_and_uploaded_scenes() -> anyhow::Result<()> {
                 target_spp: 16,
                 samples_per_frame: 16,
                 max_bounces: 8,
+                ..Default::default()
             })?;
             let mut graph = RenderGraphBuilder::new(&gpu, &descriptors, &mut cache)?;
             let hdr = renderer.render_hdr(&mut graph, camera, 64, 64)?;
@@ -338,6 +339,7 @@ fn scene_toggle_preserves_cameras_and_uploaded_scenes() -> anyhow::Result<()> {
                 first_sample: 0,
                 sample_count: 16,
                 max_bounces: 8,
+                ..Default::default()
             })?;
             assert_eq!(
                 zenith::renderer::analyze::rmse(live.pixels(), batch.pixels())?,

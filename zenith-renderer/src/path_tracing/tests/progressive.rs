@@ -213,6 +213,7 @@ fn progressive_frames_cap_resume_reset_and_survive_discarded_graphs() -> Result<
             target_spp: 5,
             samples_per_frame: 2,
             max_bounces: 1,
+            sampling: batch.sampling,
         };
         renderer.set_path_tracing(settings)?;
         let mut cache = ResourceCache::default();
@@ -420,8 +421,22 @@ fn progressive_frames_cap_resume_reset_and_survive_discarded_graphs() -> Result<
         assert_eq!(renderer.path_tracing_spp(), 1);
         renderer.reset_path_tracing();
         assert_eq!(renderer.path_tracing_spp(), 0);
-        render(&mut renderer, &camera, [7, 5])?;
+        let (original, _, _) = render(&mut renderer, &camera, [7, 5])?;
         assert_eq!(renderer.path_tracing_spp(), 1);
+        settings.sampling.seed = 37;
+        renderer.set_path_tracing(settings)?;
+        assert_eq!(renderer.path_tracing_spp(), 0);
+        let (seeded, _, _) = render(&mut renderer, &camera, [7, 5])?;
+        assert_ne!(original, seeded);
+        settings.sampling.sampler = PathSampler::Pcg;
+        renderer.set_path_tracing(settings)?;
+        assert_eq!(renderer.path_tracing_spp(), 0);
+        let (pcg, _, _) = render(&mut renderer, &camera, [7, 5])?;
+        assert_ne!(seeded, pcg);
+        settings.sampling.sampler = PathSampler::OwenSobol;
+        renderer.set_path_tracing(settings)?;
+        assert_eq!(renderer.path_tracing_spp(), 0);
+        assert_eq!(seeded, render(&mut renderer, &camera, [7, 5])?.0);
         drop(render);
 
         renderer.reset_path_tracing();

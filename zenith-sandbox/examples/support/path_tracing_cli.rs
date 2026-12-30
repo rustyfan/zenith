@@ -11,7 +11,7 @@ use zenith::{
     asset::{texture::Texture, AssetServer, FileSource},
     renderer::{
         analyze::{LinearImage, MeasurementPlan, PathTracingAnalysis},
-        PathTracingBatch, RenderMode, WorldRenderer,
+        PathSampler, PathSampling, PathTracingBatch, RenderMode, WorldRenderer,
     },
     rhi::{Descriptors, ShaderOptions},
     Args,
@@ -37,9 +37,28 @@ struct Options {
     /// First zero-based sample index. All indices in the run must fit in u32.
     #[arg(long, default_value_t = 0)]
     first_sample: u32,
+    /// Owen-scrambled Sobol or the original PCG path sampler
+    #[arg(long, value_parser = ["sobol", "pcg"], default_value = "sobol")]
+    sampler: String,
+    /// Capture seed, or the initial seed for a measurement
+    #[arg(long, default_value_t = 0)]
+    seed: u32,
     /// New or empty output directory [default: target/path-tracing/<run-id>]
     #[arg(long, value_name = "DIR")]
     output: Option<PathBuf>,
+}
+
+impl Options {
+    fn sampling(&self) -> PathSampling {
+        PathSampling {
+            sampler: if self.sampler == "pcg" {
+                PathSampler::Pcg
+            } else {
+                PathSampler::OwenSobol
+            },
+            seed: self.seed,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -59,6 +78,8 @@ enum Action {
     #[command(
         after_long_help = "Writes metrics.csv, trials.csv, reference.pfm and one PFM per trial.\n\
         Trials occupy disjoint sample ranges in SPP list order. The reference follows all trials.\n\
+        Sobol trials and the reference use separate scrambles. Replay using the sampler, first_sample,\n\
+        spp and seed recorded for that image in trials.csv or run.json.\n\
         RMSE pools squared RGB errors over pixels and trials. Variance averages the per-channel,\n\
         per-pixel sample variance across trials (denominator N-1). No exposure or tone mapping.\n\n\
         Example: path_tracing measure --scene materials --model all --spp 16,64 --trials 8 --reference-spp 4096"
@@ -75,6 +96,9 @@ enum Action {
         /// Samples per pixel in the independent reference image
         #[arg(long, default_value_t = 4096, value_parser = clap::value_parser!(u32).range(1..))]
         reference_spp: u32,
+        /// Record path tracing pass milliseconds per trial (requires GPU timestamps)
+        #[arg(long)]
+        gpu_time: bool,
     },
     /// Compare two Zenith PFM files on linear HDR RGB without a GPU. Print RMSE as JSON.
     Compare {
@@ -125,6 +149,8 @@ fn execute(matches: clap::ArgMatches) -> Result<()> {
                 "schema_version": 1, "command": "path_tracing.compare",
                 "baseline": baseline, "candidate": candidate, "width": width, "height": height,
                 "color_space": "linear HDR RGB", "rmse": reference.rmse(&image)?,
+                "baseline_mean_luminance": reference.mean_luminance(),
+                "candidate_mean_luminance": image.mean_luminance(),
             });
             println!("{report}");
             return Ok(());
@@ -134,6 +160,7 @@ fn execute(matches: clap::ArgMatches) -> Result<()> {
                 first_sample: options.first_sample,
                 sample_count: spp,
                 max_bounces: options.max_bounces,
+                sampling: options.sampling(),
             };
             batch.validate()?;
             (options, None, batch)
@@ -143,6 +170,7 @@ fn execute(matches: clap::ArgMatches) -> Result<()> {
             spp,
             trials,
             reference_spp,
+            gpu_time,
         } => {
             let plan = MeasurementPlan {
                 spp,
@@ -150,6 +178,8 @@ fn execute(matches: clap::ArgMatches) -> Result<()> {
                 first_sample: options.first_sample,
                 reference_spp,
                 max_bounces: options.max_bounces,
+                sampling: options.sampling(),
+                profile_gpu: gpu_time,
             };
             let reference = plan.reference_batch()?;
             (options, Some(plan), reference)
@@ -162,6 +192,8 @@ fn execute(matches: clap::ArgMatches) -> Result<()> {
         height,
         max_bounces,
         first_sample,
+        sampler,
+        seed,
         output,
     } = options;
     ensure!(
@@ -211,6 +243,7 @@ fn execute(matches: clap::ArgMatches) -> Result<()> {
             "shader_debug": ShaderOptions::debug_from_env()?,
             "scene": scene, "width": width, "height": height, "max_bounces": max_bounces,
             "first_sample": first_sample, "multiple_scattering": lighting.multiple_scattering,
+            "sampler": sampler, "seed": seed,
             "camera": {"position": camera.position().to_array(), "forward": camera.forward().to_array(),
                 "projection": camera.projection().to_cols_array()},
             "directional": {"direction_to_light": light.direction_to_light.to_array(),
@@ -230,8 +263,10 @@ fn execute(matches: clap::ArgMatches) -> Result<()> {
         if let Some(plan) = &plan {
             let rows = analysis.measure(plan, &directory)?;
             report["command"] = json!("path_tracing.measure");
+            report["gpu_time"] = json!(plan.profile_gpu);
             report["reference"] = json!({
-                "first_sample": batch.first_sample, "spp": batch.sample_count, "image": "reference.pfm"
+                "first_sample": batch.first_sample, "spp": batch.sample_count, "image": "reference.pfm",
+                "seed": batch.sampling.seed
             });
             report["metrics"] = json!("metrics.csv");
             report["trials"] = json!("trials.csv");
@@ -309,6 +344,8 @@ mod tests {
             ["measure", "--model", "clearcoat"],
             ["capture", "--max-bounces", "9"],
             ["capture", "--spp", "0"],
+            ["capture", "--sampler", "random"],
+            ["measure", "--seed", "4294967296"],
             ["measure", "--spp", "4,0"],
             ["measure", "--trials", "1"],
             ["measure", "--reference-spp", "0"],
@@ -375,6 +412,8 @@ mod tests {
             "tone_mapping",
             "multiple_scattering",
             "max_bounces",
+            "sampler",
+            "seed",
         ] {
             assert_eq!(lit[key], sweep[key], "{key}");
         }
@@ -425,17 +464,29 @@ mod tests {
                 "2",
                 "--reference-spp",
                 "257",
+                "--seed",
+                "19",
+                "--gpu-time",
             ],
         )?;
         let manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(measure.join("run.json"))?)?;
         assert_eq!(manifest["reference"]["first_sample"], 275);
+        assert_eq!(manifest["sampler"], "sobol");
+        assert_eq!(manifest["reference"]["seed"], 283);
+        assert_eq!(manifest["gpu_time"], true);
         let rows = fs::read_to_string(measure.join("trials.csv"))?;
         let reference = LinearImage::load_pfm(&measure.join("reference.pfm"))?;
         for row in rows.lines().skip(1) {
             let fields: Vec<_> = row.split(',').collect();
             let image = LinearImage::load_pfm(&measure.join(fields[4]))?;
             assert_eq!(reference.rmse(&image)?, fields[3].parse::<f64>()?);
+            assert_eq!(
+                fields[5].parse::<u32>()?,
+                19 + fields[2].parse::<u32>()? - 11
+            );
+            assert_eq!(fields[6].parse::<f64>()?, image.mean_luminance());
+            assert!(fields[7].parse::<f64>()? > 0.0);
         }
         let starts: Vec<_> = rows
             .lines()
@@ -454,12 +505,23 @@ mod tests {
                 assert!(value > 0.0 && (value - result[key].as_f64().unwrap()).abs() < 1e-12);
             }
         }
-        for (first, spp, file) in [
-            ("11", "129", "spp-129-trial-0.pfm"),
-            ("272", "3", "spp-3-trial-1.pfm"),
-            ("275", "257", "reference.pfm"),
+        for (first, seed, spp, file) in [
+            ("11", "19", "129", "spp-129-trial-0.pfm"),
+            ("272", "280", "3", "spp-3-trial-1.pfm"),
+            ("275", "283", "257", "reference.pfm"),
         ] {
-            let capture = run(first, &["capture", "--first-sample", first, "--spp", spp])?;
+            let capture = run(
+                first,
+                &[
+                    "capture",
+                    "--first-sample",
+                    first,
+                    "--spp",
+                    spp,
+                    "--seed",
+                    seed,
+                ],
+            )?;
             let hdr = fs::read(capture.join("capture.pfm"))?;
             assert!(hdr.starts_with(b"PF\n31 17\n-1.0\n"));
             assert_eq!(hdr, fs::read(measure.join(file))?);

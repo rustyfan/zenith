@@ -191,6 +191,7 @@ fn two_sided_materials_specular_emission_and_local_reflections() -> Result<()> {
             target_spp: 32,
             samples_per_frame: 32,
             max_bounces: 2,
+            ..Default::default()
         })?;
         let red = center(&frame(&mut renderer, &gpu, &descriptors, &mut cache)?);
         assert!(

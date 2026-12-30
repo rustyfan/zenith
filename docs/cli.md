@@ -86,6 +86,7 @@ Run these commands without a window. Rendering requires Slang, `content/shaders/
 ```powershell
 cargo run -q -p zenith-sandbox --example path_tracing -- capture --scene materials --model lit --spp 16
 cargo run -q -p zenith-sandbox --example path_tracing -- measure --scene materials --model all --spp 16,32,64,128 --trials 8 --reference-spp 4096
+cargo run -q -p zenith-sandbox --example path_tracing -- measure --scene materials --model all --sampler pcg --seed 0 --gpu-time
 cargo run -q -p zenith-sandbox --example path_tracing -- validate
 ```
 
@@ -98,6 +99,9 @@ cargo run -q -p zenith-sandbox --example path_tracing -- validate
 | `--width`, `--height` | Positive pixel dimensions, default 320 × 180 |
 | `--max-bounces` | 1–8, default 8 |
 | `--first-sample` | Zero-based starting index, default 0. All sample indices must fit in `u32`. |
+| `--sampler` | `sobol` (default, Owen-scrambled) or `pcg` (original sampler). Use `--sampler pcg --seed 0` to replay older captures. |
+| `--seed` | Unsigned 32-bit seed, default 0. For measurements this is the initial seed. |
+| `--gpu-time` | `measure` only, off by default. Requires GPU timestamps. Sums the `path_tracing` passes in milliseconds for each trial, excluding image readback and file output. |
 | `--spp` | Samples per pixel. `capture` takes one positive integer (default 16). `measure` takes distinct positive integers (default `16,32,64,128`). |
 | `--trials`, `--reference-spp` | `measure` only. At least 2 trials per level (default 8) and a positive reference SPP (default 4096). |
 | `--output` | New or empty directory, default `target/path-tracing/<run-id>/` |
@@ -110,7 +114,9 @@ In `cargo run -p zenith-sandbox --example world`, open **Controls**, select **Ma
 
 **Measure.** The engine computes both metrics on linear HDR RGB before exposure and tone mapping. `metrics.csv` reports RMSE and variance per SPP level. RMSE pools squared errors against `reference.pfm` over all trials, pixels and RGB channels before taking the square root. Variance averages the per-pixel, per-channel sample variances across trials (divisor N − 1).
 
-Trials use disjoint sample ranges in SPP list order. The reference follows all trials. `trials.csv` records each trial's starting index, RMSE and PFM path. To reproduce a trial with `capture`, use its `--first-sample` and `--spp` with the same scene, dimensions, bounce limit and shader settings.
+Trials use disjoint sample ranges in SPP list order. The reference follows all trials. Each Sobol trial and the reference use a separate scramble. Its seed equals the initial seed plus the sample offset from the start of the run, wrapping at 2³². PCG keeps the same seed for all ranges. Splitting a single image across GPU dispatches preserves its seed.
+
+`trials.csv` records each trial's starting index, RMSE, PFM path, seed, mean linear luminance and optional `gpu_ms`. To reproduce a trial with `capture`, match the scene, dimensions, bounce limit, shader settings and `--sampler` in `run.json`, then pass that row's `--first-sample`, `--spp` and `--seed`. To reproduce the reference, use the corresponding values in `run.json` under `reference`.
 
 To compare two existing [material captures](../skills/references/path-tracing-materials.md#matched-runs), check the settings and sample ranges in both manifests, then run the following command.
 
@@ -118,7 +124,7 @@ To compare two existing [material captures](../skills/references/path-tracing-ma
 cargo run --locked -q -p zenith-sandbox --example path_tracing -- compare --baseline target/materials-comparison/before/capture/capture.pfm --candidate target/materials-comparison/after/capture/capture.pfm
 ```
 
-`compare` prints the paths, dimensions and linear HDR RGB RMSE as JSON on stdout. It runs without a GPU and leaves both inputs untouched. It requires matching dimensions and Zenith's little-endian RGB PFM format with scale `-1.0`. It rejects malformed or nonfinite images. It does not check scene or sampling metadata.
+`compare` prints the paths, dimensions, linear HDR RGB RMSE and both images' mean linear luminance as JSON on stdout. It runs without a GPU and leaves both inputs untouched. It requires matching dimensions and Zenith's little-endian RGB PFM format with scale `-1.0`. It rejects malformed or nonfinite images. It does not check scene or sampling metadata.
 
 `validate` or no subcommand checks progressive Lit convergence at 16, 128 and 512 SPP and indirect light in the colored room at one and eight bounces. It requires Vulkan validation and GPU timestamps, and overwrites the reference captures in `ZENITH_PATH_TRACING_DIR` or `target/path-tracing-validation/`.
 

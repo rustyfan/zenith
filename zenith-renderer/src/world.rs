@@ -300,7 +300,9 @@ impl WorldRenderer {
     }
     pub fn set_path_tracing(&mut self, settings: PathTracingSettings) -> Result<()> {
         settings.validate()?;
-        if settings.max_bounces != self.path_tracing_settings.max_bounces {
+        if settings.max_bounces != self.path_tracing_settings.max_bounces
+            || settings.sampling != self.path_tracing_settings.sampling
+        {
             self.reset_path_tracing();
         }
         self.path_tracing_settings = settings;

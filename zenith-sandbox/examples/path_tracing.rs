@@ -95,6 +95,7 @@ fn validate(args: &zenith::Args) -> Result<()> {
             target_spp: 16,
             samples_per_frame: 16,
             max_bounces: 8,
+            ..Default::default()
         };
         let mut cache = ResourceCache::default();
         let mut snapshots = Vec::new();
@@ -192,6 +193,7 @@ fn lit_light_contributions_and_white_furnace() -> Result<()> {
                     first_sample: 0,
                     sample_count,
                     max_bounces: 8,
+                    ..Default::default()
                 },
             )
         };
