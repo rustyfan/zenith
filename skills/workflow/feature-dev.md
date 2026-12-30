@@ -2,6 +2,8 @@
 
 Develop one independently testable feature. Keep plans in the conversation unless the user requests a file.
 
+**Avoid premature optimization.** Unless performance optimization is an explicit goal, limit performance work to measuring and reporting the feature's impact. Compare the baseline and implementation under matching conditions. Report both values and the delta, including any slowdown. Do not tune the implementation in response to these measurements.
+
 ## 1. Clarify requirements
 
 State current and desired behavior, constraints and exclusions. Define observable acceptance criteria, including relevant failures. Clarify only gaps that affect a decision.
