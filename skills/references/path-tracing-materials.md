@@ -12,7 +12,7 @@ For ClearCoat, Hair or other models outside this grid, run the Lit sweep for sha
 
 ## Matched runs
 
-Run this block from the workspace root on each revision. Change `before` to `after` for the candidate. The output directories must be new or empty. Keep the run IDs and record the revision and any local changes with the results.
+Run this block from the workspace root on each revision. Change `before` to `after` for the candidate. The output directories must be new or empty. Identify each run by its run ID, revision and any local changes.
 
 ```powershell
 $variant = 'before'
@@ -29,4 +29,4 @@ if ($LASTEXITCODE -ne 0) { throw 'Material measurement failed' }
    - For randomized Sobol, use independent scrambles across trials and the reference. Replay each image with its own seed and sample range from `trials.csv` or `run.json`. Match `--environment-mis on|off` across runs unless comparing that estimator. Use `off` when the manifest lacks `environment_mis`. For runs predating the sampler option also set `--sampler pcg --seed 0`. For equal-time comparisons, measure both variants with `--gpu-time` and compare the recorded path tracing pass times.
 2. Run [`path_tracing compare --baseline <before.pfm> --candidate <after.pfm>`](../../docs/cli.md#path-tracing) for matched captures and high-SPP references. Compare corresponding cells at the same SPP for changes to brightness, color, highlights and noise. Check the whole grid, including the smooth, rough, dielectric and metallic limits. Capture a higher-SPP BMP on both revisions if the preview is too noisy.
 3. Report before and after images, per-SPP RMSE and variance from `metrics.csv`, deltas, visible regressions and a conclusion against the acceptance criteria. These statistics cover the whole linear HDR frame. Each run has its own disjoint reference, so lower error alone cannot establish unchanged appearance. Inspect `trials.csv` for outliers. If results are inconclusive, say so and repeat both variants with matched additional sample ranges.
-4. Keep the manifests, raw images, CSVs and test results together. Mark missing runs unverified. If further engine data or calculations are needed, extend the shared engine API first.
+4. Mark missing runs unverified. If further engine data or calculations are needed, extend the shared engine API first. For a requested comparison report or archive, follow [conclusion](../workflow/conclusion.md) using these results.

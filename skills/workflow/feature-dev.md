@@ -2,6 +2,8 @@
 
 Develop one independently testable feature. Keep plans in the conversation unless the user requests a file.
 
+Report acceptance and regression evidence in the conversation. Use test outputs as working files. Skip report generation and archival unless the user also requests a stage summary, comparison report or archive. In that case, follow [conclusion](conclusion.md) using the verified results.
+
 **Avoid premature optimization.** Unless performance optimization is an explicit goal, limit performance work to measuring and reporting the feature's impact. Compare the baseline and implementation under matching conditions. Report both values and the delta, including any slowdown. Do not tune the implementation in response to these measurements.
 
 ## 1. Clarify requirements
@@ -38,7 +40,7 @@ Use impact to estimate the consequences of failure and difficulty to estimate it
 
 Present both paths and let the user choose. If the user has already chosen a path for this proposal, honor it. Otherwise wait for their choice. The risk assessment is required on both paths. Direct implementation proceeds through steps 4 and 5 without a demo.
 
-Run a demo only with explicit approval. Keep it isolated and reversible, and record evidence, conditions and limits.
+Run a demo only with explicit approval. Keep it isolated and reversible, and report evidence, conditions and limits.
 
 - **Feasible** — All critical assumptions hold. Proceed to review.
 - **Infeasible** — A critical assumption fails. Revise the design (step 2) or clarify conflicting requirements (step 1).

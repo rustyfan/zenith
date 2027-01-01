@@ -1,6 +1,6 @@
 ---
 name: zenith-project
-description: Use for feature planning, feasibility checks, architecture and algorithm design, or Rust and Vulkan development, review, and debugging in Zenith.
+description: Use for feature planning, feasibility checks, architecture and algorithm design, Rust and Vulkan development, review, debugging, stage summaries and comparison reports in Zenith.
 ---
 
 # Zenith project conventions
@@ -19,6 +19,8 @@ Read all four files in full before starting any task covered by this skill.
 Read other guidance only as needed. Consult `references/` for required domain knowledge and `workflow/` for procedures that match the task.
 
 For single-feature design, feasibility checks, proposal review, implementation, or testing, follow [feature-dev](workflow/feature-dev.md) through the requested stage.
+
+For a requested stage summary, comparison report or archive of findings, follow [conclusion](workflow/conclusion.md) directly. Routine feature verification stays in feature-dev. When both are requested, reuse the verification results in conclusion.
 
 When running research tools or experiments, consult the [CLI guide](../docs/cli.md) for command usage and the [example index](../docs/testing.md#when-to-run-another-example) to select the appropriate tool.
 
