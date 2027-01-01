@@ -7,7 +7,7 @@ struct Root {
 };
 #include "zenith_root.slang"
 
-// Compare each sampling path against a scalar reduction over the direction table.
+// Compare both fast paths against a scalar reduction over the direction table.
 func check_dimension(SobolPoint point, uint d) -> float {
     uint value = 0;
     for (uint i = 0; i < 32; ++i) {
@@ -22,8 +22,6 @@ func check_dimension(SobolPoint point, uint d) -> float {
         let offset = (d - 2) % 5;
         if (offset < 3) {
             if (point.bxdf((d - 2) / 5)[offset] != x) { return -1.0; }
-        } else {
-            if (point.environment((d - 2) / 5)[offset - 3] != x) { return -1.0; }
         }
     }
     return x;

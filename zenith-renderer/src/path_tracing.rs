@@ -9,7 +9,6 @@ use std::sync::{
 use zenith_rendergraph::{ImageId, RenderGraphBuilder};
 use zenith_rhi::*;
 
-mod environment;
 mod sobol;
 
 const DEFAULT_BOUNCES: u32 = 4;
@@ -29,21 +28,10 @@ pub enum PathSampler {
     OwenSobol,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PathSampling {
     pub sampler: PathSampler,
     pub seed: u32,
-    pub environment_mis: bool,
-}
-
-impl Default for PathSampling {
-    fn default() -> Self {
-        Self {
-            sampler: PathSampler::default(),
-            seed: 0,
-            environment_mis: true,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,9 +127,6 @@ struct PathTracingRoot {
     sobol_directions: GpuAddress,
     use_sobol: u32,
     seed: u32,
-    environment_cdf: GpuAddress,
-    environment_size: u32,
-    padding: u32,
 }
 
 #[derive(PartialEq)]
@@ -168,9 +153,7 @@ struct Accumulation {
 
 pub(crate) struct PathTracingRenderer {
     table: Arc<ShaderBindingTable>,
-    mis_table: Arc<ShaderBindingTable>,
     sobol_directions: Arc<Memory>,
-    environment: environment::EnvironmentSampler,
     sampler: Arc<Sampler>,
     accumulation: Option<Accumulation>,
 }
@@ -179,44 +162,28 @@ impl PathTracingRenderer {
     pub const COLOR_FORMAT: vk::Format = vk::Format::R32G32B32A32_SFLOAT;
 
     pub fn new(gpu: &Arc<Gpu>, descriptors: &Arc<Descriptors>) -> Result<Self> {
-        let [control, miss, hit, mis] = gpu.compile_shaders([
-            (
-                "content/shaders/path_tracing.slang",
-                "raygen",
-                ShaderStage::RayGeneration,
-            ),
-            (
-                "content/shaders/path_tracing.slang",
-                "miss",
-                ShaderStage::Miss,
-            ),
-            (
-                "content/shaders/path_tracing.slang",
-                "closest_hit",
-                ShaderStage::ClosestHit,
-            ),
-            (
-                "content/shaders/path_tracing.slang",
-                "raygen_mis",
-                ShaderStage::RayGeneration,
-            ),
+        let path = "content/shaders/path_tracing.slang";
+        let [raygen, miss, hit] = gpu.compile_shaders([
+            (path, "raygen", ShaderStage::RayGeneration),
+            (path, "miss", ShaderStage::Miss),
+            (path, "closest_hit", ShaderStage::ClosestHit),
         ])?;
-        // Separate pipelines keep the control's floating-point code generation
-        // independent of changes to the environment estimator.
-        let table = |raygen: &Shader| {
-            let pipeline = gpu.ray_tracing(&RayTracingDesc {
-                shaders: &[raygen, &miss, &hit],
-                groups: &[
-                    RayTracingShaderGroup::General { shader: 0 },
-                    RayTracingShaderGroup::General { shader: 1 },
-                    RayTracingShaderGroup::Triangles {
-                        closest_hit: Some(2),
-                        any_hit: None,
-                    },
-                ],
-                max_recursion_depth: 1,
-            })?;
-            gpu.shader_binding_table(
+        let pipeline = gpu.ray_tracing(&RayTracingDesc {
+            shaders: &[&raygen, &miss, &hit],
+            groups: &[
+                RayTracingShaderGroup::General { shader: 0 },
+                RayTracingShaderGroup::General { shader: 1 },
+                RayTracingShaderGroup::Triangles {
+                    closest_hit: Some(2),
+                    any_hit: None,
+                },
+            ],
+            max_recursion_depth: 1,
+        })?;
+        Ok(Self {
+            accumulation: None,
+            sobol_directions: sobol::upload(gpu)?,
+            table: gpu.shader_binding_table(
                 &pipeline,
                 &ShaderBindingTableDesc {
                     raygen: 0,
@@ -224,21 +191,14 @@ impl PathTracingRenderer {
                     hit: &[2],
                     callable: &[],
                 },
-            )
-        };
-        Ok(Self {
-            accumulation: None,
-            sobol_directions: sobol::upload(gpu)?,
-            environment: environment::EnvironmentSampler::new(gpu)?,
-            table: table(&control)?,
-            mis_table: table(&mis)?,
+            )?,
             sampler: descriptors
                 .sampler(vk::Filter::LINEAR, vk::SamplerAddressMode::CLAMP_TO_EDGE)?,
         })
     }
 
     pub fn render(
-        &mut self,
+        &self,
         builder: &mut RenderGraphBuilder<'_>,
         scene: Arc<PathTracingScene>,
         ibl: IblResources,
@@ -257,13 +217,6 @@ impl PathTracingRenderer {
                 && desc.samples == vk::SampleCountFlags::TYPE_1,
             "invalid path tracing output"
         );
-        let sample_sky = batch.sampling.environment_mis && lighting.sky_intensity > 0.0;
-        let table = if sample_sky {
-            &self.mis_table
-        } else {
-            &self.table
-        }
-        .clone();
         let directions = builder.import_buffer(self.sobol_directions.clone());
         let mut uses = vec![
             directions.read(Access::RAY_TRACING_READ),
@@ -279,18 +232,9 @@ impl PathTracingRenderer {
             ibl.brdf_lut.read(Access::RAY_TRACING_READ),
             ibl.brdf_average.read(Access::RAY_TRACING_READ),
             builder
-                .import_buffer(table.storage().clone())
+                .import_buffer(self.table.storage().clone())
                 .read(Access::RAY_TRACING_READ),
         ];
-        let environment = if sample_sky {
-            let cdf = self
-                .environment
-                .prepare(builder, ibl.skybox, &self.sampler)?;
-            uses.push(cdf.read(Access::RAY_TRACING_READ));
-            Some((cdf, builder.image_desc(ibl.skybox)?.extent.width))
-        } else {
-            None
-        };
         if let Some(buffer) = &scene.buffer {
             uses.push(
                 builder
@@ -322,18 +266,12 @@ impl PathTracingRenderer {
                 );
             }
         }
+        let table = self.table.clone();
         let sampler = self.sampler.clone();
         builder.pass("path_tracing", uses, move |ctx| {
             scene.retain(ctx.commands)?;
             let view = ctx.arguments(&view)?;
             let directions = ctx.buffer(directions)?;
-            let (environment_cdf, environment_size) = if let Some((cdf, size)) = environment {
-                let buffer = ctx.buffer(cdf)?;
-                ctx.commands.retain(&buffer)?;
-                (buffer.address(), size)
-            } else {
-                (GpuAddress::zeroed(), 0)
-            };
             let data = PathTracingRoot {
                 view: view.address(),
                 instances: scene
@@ -367,9 +305,6 @@ impl PathTracingRenderer {
                 sobol_directions: directions.address(),
                 use_sobol: u32::from(batch.sampling.sampler == PathSampler::OwenSobol),
                 seed: batch.sampling.seed,
-                environment_cdf,
-                environment_size,
-                padding: 0,
             };
             let root = ctx.arguments(&data)?;
             unsafe {
@@ -451,8 +386,7 @@ impl PathTracingRenderer {
         }
         let state = self.accumulation.as_ref().unwrap();
         let output = builder.import_image(state.texture.clone())?;
-        let spp = state.spp.clone();
-        let first_sample = spp.load(Ordering::Relaxed);
+        let first_sample = state.spp.load(Ordering::Relaxed);
         let sample_count = settings
             .samples_per_frame
             .min(settings.target_spp.saturating_sub(first_sample));
@@ -488,6 +422,7 @@ impl PathTracingRenderer {
                 true,
             )?;
         }
+        let spp = state.spp.clone();
         let pending = Arc::new(());
         self.accumulation.as_mut().unwrap().pending = Arc::downgrade(&pending);
         builder.pass("path_tracing_progress", Vec::new(), move |ctx| {

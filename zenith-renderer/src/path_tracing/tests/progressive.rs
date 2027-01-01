@@ -384,11 +384,9 @@ fn progressive_frames_cap_resume_reset_and_survive_discarded_graphs() -> Result<
         let mut discarded = RenderGraphBuilder::new(&gpu, &descriptors, &mut discarded_cache)?;
         renderer.render_hdr(&mut discarded, &camera, 7, 5)?;
         drop(discarded.record()?);
-        let (_, _, rebuilt) = render(&mut renderer, &camera, [7, 5])?;
-        assert!(rebuilt.iter().any(|name| name == "environment_rows"));
+        render(&mut renderer, &camera, [7, 5])?;
         assert_eq!(renderer.path_tracing_spp(), 1);
-        let (_, _, cached) = render(&mut renderer, &camera, [7, 5])?;
-        assert!(!cached.iter().any(|name| name == "environment_rows"));
+        render(&mut renderer, &camera, [7, 5])?;
         renderer.set_scene_visible(0, false)?;
         render(&mut renderer, &camera, [7, 5])?;
         assert_eq!(renderer.path_tracing_spp(), 1);
@@ -440,14 +438,6 @@ fn progressive_frames_cap_resume_reset_and_survive_discarded_graphs() -> Result<
         let (pcg, _, _) = render(&mut renderer, &camera, [7, 5])?;
         assert_ne!(seeded, pcg);
         settings.sampling.sampler = PathSampler::OwenSobol;
-        renderer.set_path_tracing(settings)?;
-        assert_eq!(renderer.path_tracing_spp(), 0);
-        assert_eq!(seeded, render(&mut renderer, &camera, [7, 5])?.0);
-        settings.sampling.environment_mis = false;
-        renderer.set_path_tracing(settings)?;
-        assert_eq!(renderer.path_tracing_spp(), 0);
-        assert_ne!(seeded, render(&mut renderer, &camera, [7, 5])?.0);
-        settings.sampling.environment_mis = true;
         renderer.set_path_tracing(settings)?;
         assert_eq!(renderer.path_tracing_spp(), 0);
         assert_eq!(seeded, render(&mut renderer, &camera, [7, 5])?.0);

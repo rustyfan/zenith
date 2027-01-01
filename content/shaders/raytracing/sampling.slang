@@ -57,6 +57,7 @@ struct SobolPoint {
     }
 
     func bxdf(uint bounce) -> float3 {
+        // Keep the five-dimensional stride to reproduce existing BxDF sample streams.
         let d = 2u + 5u * bounce;
         uint3 v = 0;
         for (uint bits = gray; bits != 0; bits &= bits - 1u) {
@@ -64,16 +65,6 @@ struct SobolPoint {
             v ^= uint3(directions[i], directions[i + 32u], directions[i + 64u]);
         }
         return float3(scramble(v.x, d), scramble(v.y, d + 1u), scramble(v.z, d + 2u));
-    }
-
-    func environment(uint bounce) -> float2 {
-        let d = 5u + 5u * bounce;
-        uint2 v = 0;
-        for (uint bits = gray; bits != 0; bits &= bits - 1u) {
-            let i = d * 32u + firstbitlow(bits);
-            v ^= uint2(directions[i], directions[i + 32u]);
-        }
-        return float2(scramble(v.x, d), scramble(v.y, d + 1u));
     }
 };
 

@@ -444,7 +444,7 @@ impl WorldRenderer {
             | vk::ImageUsageFlags::SAMPLED
             | vk::ImageUsageFlags::TRANSFER_SRC;
         let output = builder.create_image(desc)?;
-        self.path_tracing_renderer.as_mut().unwrap().render(
+        self.path_tracing_renderer.as_ref().unwrap().render(
             builder,
             scene,
             ibl,

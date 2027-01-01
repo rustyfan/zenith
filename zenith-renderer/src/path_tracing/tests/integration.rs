@@ -133,10 +133,6 @@ fn mean(pixels: &[[f32; 4]]) -> Vec3 {
 #[test]
 #[ignore = "requires Vulkan validation, Slang, descriptor heaps, and ray tracing pipeline support"]
 fn white_environment_resolves_zero_energy_diffuse_and_clearcoat() -> Result<()> {
-    use crate::analyze::LinearImage;
-    let image = |pixels: &[[f32; 4]]| {
-        LinearImage::new(8, 8, pixels.iter().map(|p| [p[0], p[1], p[2]]).collect())
-    };
     std::env::set_current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
     let instance = Instance::new(&[], true)?;
     ensure!(
@@ -179,139 +175,113 @@ fn white_environment_resolves_zero_energy_diffuse_and_clearcoat() -> Result<()> 
             pixels: bytemuck::cast_slice(&[0.5 + 0.5 * tilt.sin(), 0.5, 0.0, 1.0]).to_vec(),
         });
         let mut index = 0;
-        for environment_mis in [false, true] {
-            let mut diffuse = None;
-            let mut render = |material, sample_count| -> Result<Vec<[f32; 4]>> {
-                add_plane(
-                    &mut renderer,
-                    &gpu,
-                    &descriptors,
-                    &assets,
-                    mesh.clone(),
-                    material,
-                )?;
-                let pixels = frame(
-                    &mut renderer,
-                    &gpu,
-                    &descriptors,
-                    &mut cache,
-                    &camera,
-                    PathTracingBatch {
-                        sample_count,
-                        max_bounces: 1,
-                        sampling: PathSampling {
-                            environment_mis,
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    },
-                )?;
-                renderer.set_scene_visible(index, false)?;
-                index += 1;
-                Ok(pixels)
-            };
-            for (base, weight, tilted) in [
-                (0.0, 0.0, false),
-                (1.0, 0.0, false),
-                (0.0, 0.01, false),
-                (1.0, 0.01, false),
-                (1.0, 1.0, false),
-                (0.0, 1.0, true),
-            ] {
-                let pixels = render(
-                    Material {
-                        base_color: [base, base, base, 1.0],
-                        metallic: 0.0,
-                        roughness: 1.0,
-                        specular: zenith_asset::material::Specular {
-                            weight: 0.0,
-                            ..Default::default()
-                        },
-                        shading_model: ShadingModel::ClearCoat,
-                        clearcoat: ClearCoat {
-                            weight,
-                            roughness: 1.0,
-                            ..Default::default()
-                        },
-                        clearcoat_normal_tex: tilted.then(|| tilted_normal.clone()),
-                        ..Default::default()
-                    },
-                    if weight == 0.0 && !environment_mis {
-                        1
-                    } else {
-                        1024
-                    },
-                )?;
-                if weight == 0.0 && environment_mis {
-                    let actual = mean(&pixels);
-                    eprintln!("MIS white furnace: base {base}, mean {actual:?}");
-                    assert!((actual - Vec3::splat(base)).abs().max_element() < 0.01);
-                    if base == 1.0 {
-                        diffuse = Some(image(&pixels)?);
-                    }
-                } else if weight == 0.0 {
-                    for pixel in pixels {
-                        assert!(
-                            (Vec3::from_slice(&pixel) - Vec3::splat(base))
-                                .abs()
-                                .max_element()
-                                < 1e-6
-                        );
-                    }
-                } else {
-                    // Unit-roughness GGX, Schlick F0=0.04, integrated over the geometric hemisphere.
-                    let view = weight * if tilted { 0.01298452 } else { 0.01230638 };
-                    let average = weight * 0.019011;
-                    let expected = view + base * (1.0 - view) * (1.0 - average);
-                    let actual = mean(&pixels);
-                    let tolerance = if base == 0.0 { 0.02 * expected } else { 0.002 };
-                    assert!(
-                        (actual - Vec3::splat(expected)).abs().max_element() < tolerance,
-                        "base {base}, coat {weight}: {actual:?}, expected {expected}"
-                    );
-                    if base == 1.0 && weight == 0.01 {
-                        // A weak coat should rarely displace cosine samples on a white diffuse base.
-                        let variance = pixels
-                            .iter()
-                            .map(|p| (p[0] - actual.x).powi(2))
-                            .sum::<f32>()
-                            / (pixels.len() - 1) as f32;
-                        eprintln!("weak coat spatial variance (MIS {environment_mis}): {variance}");
-                        if environment_mis {
-                            // Pair identical light samples to isolate the weak coat's contribution.
-                            let error = image(&pixels)?.rmse(diffuse.as_ref().unwrap())?;
-                            eprintln!("weak coat vs diffuse MIS RMSE: {error}");
-                            assert!(error < 0.001, "weak coat error: {error}");
-                        } else {
-                            assert!(variance < 1e-6, "weak coat variance: {variance}");
-                        }
-                    }
-                }
-            }
-
-            let polished = render(
-                Material {
-                    base_color: [1.0, 0.8, 0.08, 1.0],
-                    metallic: 1.0,
-                    roughness: 0.0,
-                    shading_model: ShadingModel::ClearCoat,
-                    clearcoat: ClearCoat {
-                        weight: 1.0,
-                        roughness: 0.15,
-                        ..Default::default()
-                    },
+        let mut render = |material, sample_count| -> Result<Vec<[f32; 4]>> {
+            add_plane(
+                &mut renderer,
+                &gpu,
+                &descriptors,
+                &assets,
+                mesh.clone(),
+                material,
+            )?;
+            let pixels = frame(
+                &mut renderer,
+                &gpu,
+                &descriptors,
+                &mut cache,
+                &camera,
+                PathTracingBatch {
+                    sample_count,
+                    max_bounces: 1,
                     ..Default::default()
                 },
-                4096,
             )?;
-            // Normal-incidence quadrature of both GGX lobes with the LUT transmission on each side.
-            let expected = Vec3::new(0.9616112, 0.7772849, 0.1137100);
-            let actual = mean(&polished);
-            assert!(
-                (actual - expected).abs().max_element() < 0.001,
-                "{actual:?}"
-            );
+            renderer.set_scene_visible(index, false)?;
+            index += 1;
+            Ok(pixels)
+        };
+        for (base, weight, tilted) in [
+            (0.0, 0.0, false),
+            (1.0, 0.0, false),
+            (0.0, 0.01, false),
+            (1.0, 0.01, false),
+            (1.0, 1.0, false),
+            (0.0, 1.0, true),
+        ] {
+            let pixels = render(
+                Material {
+                    base_color: [base, base, base, 1.0],
+                    metallic: 0.0,
+                    roughness: 1.0,
+                    specular: zenith_asset::material::Specular {
+                        weight: 0.0,
+                        ..Default::default()
+                    },
+                    shading_model: ShadingModel::ClearCoat,
+                    clearcoat: ClearCoat {
+                        weight,
+                        roughness: 1.0,
+                        ..Default::default()
+                    },
+                    clearcoat_normal_tex: tilted.then(|| tilted_normal.clone()),
+                    ..Default::default()
+                },
+                if weight == 0.0 { 1 } else { 1024 },
+            )?;
+            if weight == 0.0 {
+                for pixel in pixels {
+                    assert!(
+                        (Vec3::from_slice(&pixel) - Vec3::splat(base))
+                            .abs()
+                            .max_element()
+                            < 1e-6
+                    );
+                }
+            } else {
+                // Unit-roughness GGX, Schlick F0=0.04, integrated over the geometric hemisphere.
+                let view = weight * if tilted { 0.01298452 } else { 0.01230638 };
+                let average = weight * 0.019011;
+                let expected = view + base * (1.0 - view) * (1.0 - average);
+                let actual = mean(&pixels);
+                let tolerance = if base == 0.0 { 0.02 * expected } else { 0.002 };
+                assert!(
+                    (actual - Vec3::splat(expected)).abs().max_element() < tolerance,
+                    "base {base}, coat {weight}: {actual:?}, expected {expected}"
+                );
+                if base == 1.0 && weight == 0.01 {
+                    // A weak coat should rarely displace cosine samples on a white diffuse base.
+                    let variance = pixels
+                        .iter()
+                        .map(|p| (p[0] - actual.x).powi(2))
+                        .sum::<f32>()
+                        / (pixels.len() - 1) as f32;
+                    assert!(variance < 1e-6, "weak coat variance: {variance}");
+                }
+            }
         }
+
+        let polished = render(
+            Material {
+                base_color: [1.0, 0.8, 0.08, 1.0],
+                metallic: 1.0,
+                roughness: 0.0,
+                shading_model: ShadingModel::ClearCoat,
+                clearcoat: ClearCoat {
+                    weight: 1.0,
+                    roughness: 0.15,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            4096,
+        )?;
+        // Normal-incidence quadrature of both GGX lobes with the LUT transmission on each side.
+        let expected = Vec3::new(0.9616112, 0.7772849, 0.1137100);
+        let actual = mean(&polished);
+        assert!(
+            (actual - expected).abs().max_element() < 0.001,
+            "{actual:?}"
+        );
     }
     gpu.wait_idle()?;
     drop(gpu);

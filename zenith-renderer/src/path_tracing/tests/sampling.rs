@@ -68,11 +68,7 @@ fn sobol_integrates_a_half_covered_pixel_at_two_spp() -> Result<()> {
                 stats.add(&analysis.render(PathTracingBatch {
                     sample_count: 2,
                     max_bounces: 1,
-                    sampling: PathSampling {
-                        sampler,
-                        seed,
-                        ..Default::default()
-                    },
+                    sampling: PathSampling { sampler, seed },
                     ..Default::default()
                 })?)?;
             }
