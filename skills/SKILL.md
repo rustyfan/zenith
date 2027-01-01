@@ -14,11 +14,15 @@ Read all four files in full before starting any task covered by this skill.
 3. [Design](2.design.md) for engine architecture.
 4. [Coding](3.coding.md) for implementation conventions.
 
+## Documentation language
+
+Write all project documentation in English, including skills, workflow instructions, references, proposals, plans, reports and generated documentation. Apply this rule to new documents and revisions, including headings, tables, captions and diagram labels. Use the user's preferred language in conversation.
+
 ## Task-specific guidance
 
 Consult `workflow/` for procedures that match the task. Use `references/` only to look up Zenith's standard environments, built-in content and tools, including how to access them. Reference documents define no development or workflow requirements.
 
-For feature design, exploration of alternatives, theoretical feasibility analysis or proposal review, follow [Research](workflow/research.md) through the requested stage. A full Research request includes a Markdown document describing the confirmed proposal.
+For feature design, exploration of alternatives, theoretical feasibility analysis or proposal review, follow [Research](workflow/research.md) through the requested stage. Full Research ends with a verified, self-contained Markdown proposal recording the decision, derivations, primary evidence and limits of the conclusion.
 
 For feature implementation or fixes, follow [implementation](workflow/implementation.md) through the requested stage. Start from a proposal or the user's description. Confirm the detailed plan and branch with the user before coding.
 
