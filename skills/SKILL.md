@@ -16,17 +16,21 @@ Read all four files in full before starting any task covered by this skill.
 
 ## Task-specific guidance
 
-Read other guidance only as needed. Consult `references/` for required domain knowledge and `workflow/` for procedures that match the task.
+Consult `workflow/` for procedures that match the task. Use `references/` only to look up Zenith's standard environments, built-in content and tools, including how to access them. Reference documents define no development or workflow requirements.
 
-For single-feature design, feasibility checks, proposal review, implementation, or testing, follow [feature-dev](workflow/feature-dev.md) through the requested stage.
+For feature design, exploration of alternatives, theoretical feasibility analysis or proposal review, follow [Research](workflow/research.md) through the requested stage. A full Research request includes a Markdown document describing the confirmed proposal.
 
-For a requested stage summary, comparison report or archive of findings, follow [conclusion](workflow/conclusion.md) directly. Routine feature verification stays in feature-dev. When both are requested, reuse the verification results in conclusion.
+For feature implementation or fixes, follow [implementation](workflow/implementation.md) through the requested stage. Start from a proposal or the user's description. Confirm the detailed plan and branch with the user before coding.
+
+For standalone tests or performance measurements, follow [testing](workflow/testing.md) directly. Run the requested checks and report findings without code changes or commits. Implementation uses the same workflow for verification.
+
+For a requested stage summary, comparison report or archive of findings, follow [conclusion](workflow/conclusion.md). Reuse existing test results when available.
 
 When running research tools or experiments, consult the [CLI guide](../docs/cli.md) for command usage and the [example index](../docs/testing.md#when-to-run-another-example) to select the appropriate tool.
 
 For [path tracing](../docs/cli.md#path-tracing), use `path_tracing capture` for BMP and HDR PFM images, `path_tracing measure` for trial RMSE and variance, `path_tracing compare` for RMSE between saved PFMs and `path_tracing validate` for reference checks.
 
-For every shading model change, follow the [standard material comparison](references/path-tracing-materials.md). Run the complete `materials` sweep before and after the change under matching conditions.
+The [material test scene](references/materials-testing.md) reference describes the built-in Lit grid, viewer and CLI access, and available metrics.
 
 When editing these instructions, link another skill only if a specific task depends on it. State when the link applies.
 

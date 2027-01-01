@@ -15,7 +15,7 @@ Ask only about gaps that could change the comparison or deliverable. Proceed whe
 ## 2. Collect and compare evidence
 
 1. Start with existing runs, test results, revision history and user-provided material. Match each question to its evidence. Identify the source, revision, settings and units for each result.
-2. Check that the cases, controls and measurement definitions match. Reuse valid results. Collect missing evidence and rerun only invalidated cases within scope. Use the [CLI guide](../../docs/cli.md) when running research tools.
+2. Check that cases, controls and measurement definitions match. Reuse valid results. Follow [testing](testing.md) for supplemental runs, limited to missing or invalidated cases within scope. Use the [CLI guide](../../docs/cli.md) when running research tools.
 3. Compare like cases side by side. For measurements, give before and after values, the change in original units and the percentage change when meaningful. Omit percentages for a zero baseline. For qualitative changes, show matched examples and describe the observable difference. Explain which direction is better and include costs, regressions and exceptions.
 4. Judge each question against the agreed criteria. Separate observations from interpretation and recorded user decisions. Flag missing evidence, uncertainty and mismatched conditions. If a verdict is unsupported, say what remains unknown and which check would resolve it.
 

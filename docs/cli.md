@@ -106,7 +106,7 @@ cargo run -q -p zenith-sandbox --example path_tracing -- validate
 | `--trials`, `--reference-spp` | `measure` only. At least 2 trials per level (default 8) and a positive reference SPP (default 4096). |
 | `--output` | New or empty directory, default `target/path-tracing/<run-id>/` |
 
-The [standard material grid](../skills/references/path-tracing-materials.md) displays 18 Lit spheres. Left to right, roughness is 0, 0.2, 0.4, 0.6, 0.8 and 1. Top to bottom, metallic is 0, 0.5 and 1. Directional light and studio IBL each have intensity 1. Multiple scattering is enabled, exposure is 1 and tone mapping is ACES. See `run.json` for camera, lighting, post-processing and individual `grid.cells` values. For a detailed preview add `--width 960 --height 540 --spp 4096` to `capture` in place of the default sample count.
+The [standard material grid](../skills/references/materials-testing.md) displays 18 Lit spheres. Left to right, roughness is 0, 0.2, 0.4, 0.6, 0.8 and 1. Top to bottom, metallic is 0, 0.5 and 1. Directional light and studio IBL each have intensity 1. Multiple scattering is enabled, exposure is 1 and tone mapping is ACES. See `run.json` for camera, lighting, post-processing and individual `grid.cells` values. For a detailed preview add `--width 960 --height 540 --spp 4096` to `capture` in place of the default sample count.
 
 In `cargo run -p zenith-sandbox --example world`, open **Controls**, select **Materials · Lit** and **Path tracing**, then use **Reset Lit camera and lighting** to restore the standard view. The two procedural scenes need no external models. `living-room-2` and `cerberus` need their glTF assets under `mesh/` and `texture/minedump_flats_4k.hdr` in `ZENITH_CONTENT` (default `content/`). The asset cache defaults to `asset/` and can be set with `ZENITH_ASSET_CACHE`.
 
@@ -118,7 +118,7 @@ Trials use disjoint sample ranges in SPP list order. The reference follows all t
 
 `trials.csv` records each trial's starting index, RMSE, PFM path, seed, mean linear luminance and optional `gpu_ms`. To reproduce a trial with `capture`, match the scene, dimensions, bounce limit, shader settings and `--sampler` in `run.json`. Pass that row's `--first-sample`, `--spp` and `--seed`. To reproduce the reference, use the corresponding values in `run.json` under `reference`.
 
-To compare two existing [material captures](../skills/references/path-tracing-materials.md#matched-runs), check the settings and sample ranges in both manifests, then run the following command.
+To compare two existing [material captures](../skills/references/materials-testing.md#outputs-and-metrics), check the settings and sample ranges in both manifests. Substitute the paths to your two `capture.pfm` files below.
 
 ```powershell
 cargo run --locked -q -p zenith-sandbox --example path_tracing -- compare --baseline target/materials-comparison/before/capture/capture.pfm --candidate target/materials-comparison/after/capture/capture.pfm

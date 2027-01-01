@@ -43,7 +43,7 @@ Run `cargo run -q -p <PACKAGE> --example <NAME>` and append any arguments after 
 | Engine window loop | `zenith-sandbox` (binary) | Clear, present and exit |
 | Basic drawing | `zenith-sandbox` · `triangle` | Raster pipeline and draw submission |
 | Scene and interactive rendering | `zenith-sandbox` · `world` | Scene loading, interaction and resize with `ui` enabled |
-| Shading model changes | `zenith-sandbox` · [standard material grid](../skills/references/path-tracing-materials.md) | Run `path_tracing` with `capture` and `measure` using `--scene materials --model all` before and after. Compare all 18 Lit cells under the same conditions. |
+| Shading model changes | `zenith-sandbox` · [standard material grid](../skills/references/materials-testing.md) | Run `path_tracing` with `capture` and `measure` using `--scene materials --model all` before and after. Compare all 18 Lit cells under the same conditions. |
 | PBR preview | `zenith-sandbox` · `pbr_preview` | Raster captures of the Lit grid by default. Optional arguments are `cerberus`, `closeup`, `furnace` (debug view) and `benchmark` |
 | Path tracing | `zenith-sandbox` · [`path_tracing`](cli.md#path-tracing) | Use `capture` for BMP and HDR PFM, `measure` for linear RGB RMSE and variance, and `validate` for reference scenes. Match the sample range to check that a capture reproduces a trial PFM. |
 | CPU measurements | `zenith-sandbox` · `cpu_benchmark` | Set `ZENITH_BENCH_OUTPUT` to a CSV path or use [benchmark-cpu.ps1](../scripts/benchmark-cpu.ps1) |
