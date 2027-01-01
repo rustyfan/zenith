@@ -1,6 +1,6 @@
 # Path tracing material comparisons
 
-For every shading model change, run the complete `materials` sweep before editing and again after the change. This includes material parameter decoding, BRDF evaluation, sampling and energy compensation. Use the [engine measurement principles](../1.principle.md#engine-measurements) and [path tracing CLI](../../docs/cli.md#path-tracing).
+For every shading model change, run the complete `materials` sweep before editing and again after the change. This includes material parameter decoding, BRDF evaluation, sampling and energy compensation. Use the [path tracing CLI](../../docs/cli.md#path-tracing).
 
 ## Coverage
 
