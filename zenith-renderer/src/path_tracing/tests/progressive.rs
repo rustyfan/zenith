@@ -69,7 +69,7 @@ fn progressive_settings_reject_invalid_values() {
     assert!(PathTracingSettings::default().validate().is_ok());
 }
 
-fn progressive_frame(
+pub(super) fn progressive_frame(
     renderer: &mut WorldRenderer,
     gpu: &Arc<Gpu>,
     descriptors: &Arc<Descriptors>,

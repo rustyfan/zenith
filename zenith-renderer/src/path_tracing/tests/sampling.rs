@@ -172,6 +172,24 @@ fn sobol_stratifies_all_dimensions_at_both_ends_of_the_sample_range() -> Result<
                 seen[y * width + x] = true;
             }
         }
+
+        // Compare the second direction pair (5, 6) with the previous pair (7, 8).
+        // Dimension 5 and horizontal jitter share their leading bit before scrambling.
+        for (x, y, side, visits) in [(5, 6, 4, 1), (7, 8, 4, 4), (0, 5, 2, 8), (0, 7, 2, 4)] {
+            for variant in 0..4 {
+                for start in (0..N).step_by(16) {
+                    let mut bins = [0; 16];
+                    for i in start..start + 16 {
+                        let bin = |d: usize| (samples[d * N + i][variant] * side as f32) as usize;
+                        bins[bin(y) * side + bin(x)] += 1;
+                    }
+                    assert!(
+                        bins.iter().all(|&count| count == 0 || count == visits),
+                        "dimensions ({x}, {y}), variant {variant}, block {start}: {bins:?}"
+                    );
+                }
+            }
+        }
     }
     gpu.wait_idle()?;
     drop(gpu);

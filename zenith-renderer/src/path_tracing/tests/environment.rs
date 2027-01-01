@@ -1,7 +1,9 @@
-use super::integration::{add_plane, plane};
+use super::integration::{add_plane, frame, plane};
+use super::progressive::progressive_frame;
 use super::*;
 use crate::{analyze::PathTracingAnalysis, ibl::tests::environment};
 use zenith_core::{camera::Camera, math::Degree};
+use zenith_rendergraph::ResourceCache;
 
 fn with_gpu(
     test: impl FnOnce(&Arc<Gpu>, &Arc<Descriptors>, &AssetServer) -> Result<()>,
@@ -62,6 +64,66 @@ fn diffuse_plane(
         },
     )?;
     Ok(renderer)
+}
+
+#[test]
+#[ignore = "requires Vulkan validation, Slang and ray tracing"]
+fn progressive_sobol_replays_indirect_light_across_unequal_batches() -> Result<()> {
+    with_gpu(|gpu, descriptors, assets| {
+        let mut renderer = diffuse_plane(gpu, descriptors, assets, 8)?;
+        let camera = Camera::new(Degree::new(2.0), 1.0, 0.1);
+        let sky = assets.add(environment(16, |d| Vec3::splat(d.y.max(0.0))));
+        renderer.set_skybox(gpu, descriptors, &sky)?;
+        // The receiver faces away from the bright sky. The back plane exercises the second scatter.
+        add_plane(
+            &mut renderer,
+            gpu,
+            descriptors,
+            assets,
+            plane(-1.0, 0.0, 32.0, 32.0, Vec3::Y),
+            Material {
+                base_color: [1.0; 4],
+                metallic: 0.0,
+                roughness: 1.0,
+                ..Default::default()
+            },
+        )?;
+        let mut cache = ResourceCache::default();
+        let mut settings = PathTracingSettings::default();
+        settings.sampling.seed = 37;
+        for target in [3, 15, 17, 31] {
+            settings.samples_per_frame = target - renderer.path_tracing_spp();
+            settings.target_spp = target;
+            renderer.set_path_tracing(settings)?;
+            let (pixels, _, _) =
+                progressive_frame(&mut renderer, gpu, descriptors, &mut cache, &camera, [8, 8])?;
+            assert_eq!(renderer.path_tracing_spp(), target);
+            let reference = frame(
+                &mut renderer,
+                gpu,
+                descriptors,
+                &mut cache,
+                &camera,
+                PathTracingBatch {
+                    sample_count: target,
+                    max_bounces: settings.max_bounces,
+                    sampling: settings.sampling,
+                    ..Default::default()
+                },
+            )?;
+            assert!(
+                reference.iter().any(|p| p[0] > 0.1),
+                "missing indirect light"
+            );
+            for (actual, expected) in pixels.iter().flatten().zip(reference.iter().flatten()) {
+                assert!(
+                    (actual - expected).abs() <= 32.0 * f32::EPSILON * expected.abs().max(1.0),
+                    "{target} SPP, progressive {actual}, single batch {expected}"
+                );
+            }
+        }
+        Ok(())
+    })
 }
 
 #[test]

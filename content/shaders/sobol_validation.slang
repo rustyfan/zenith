@@ -19,10 +19,8 @@ func check_dimension(SobolPoint point, uint d) -> float {
     if (d < 2) {
         if (point.jitter()[d] != x) { return -1.0; }
     } else {
-        let offset = (d - 2) % 5;
-        if (offset < 3) {
-            if (point.bxdf((d - 2) / 5)[offset] != x) { return -1.0; }
-        }
+        let index = d - 2u;
+        if (point.bxdf(index / 3u)[index % 3u] != x) { return -1.0; }
     }
     return x;
 }

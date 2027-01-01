@@ -57,8 +57,8 @@ struct SobolPoint {
     }
 
     func bxdf(uint bounce) -> float3 {
-        // Keep the five-dimensional stride to reproduce existing BxDF sample streams.
-        let d = 2u + 5u * bounce;
+        // Camera jitter occupies dimensions 0 and 1. Each scatter uses UV and a lobe selector.
+        let d = 2u + 3u * bounce;
         uint3 v = 0;
         for (uint bits = gray; bits != 0; bits &= bits - 1u) {
             let i = d * 32u + firstbitlow(bits);

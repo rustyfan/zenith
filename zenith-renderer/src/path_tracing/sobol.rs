@@ -1,8 +1,8 @@
 use super::*;
 
-pub(super) const DIMENSIONS: usize = 2 + 5 * MAX_BOUNCES as usize;
+pub(super) const DIMENSIONS: usize = 2 + 3 * MAX_BOUNCES as usize;
 
-// Joe & Kuo D(6), dimensions 2..=42. Each row holds polynomial bits and initial m_i.
+// Joe & Kuo D(6), dimensions 2..=26. Each row holds polynomial bits and initial m_i.
 // https://web.maths.unsw.edu.au/~fkuo/sobol/new-joe-kuo-6.21201
 // Copyright (c) 2008 Frances Y. Kuo and Stephen Joe. See content/licenses/joe-kuo-sobol.txt.
 const PARAMETERS: [(u32, &[u32]); DIMENSIONS - 1] = [
@@ -31,22 +31,6 @@ const PARAMETERS: [(u32, &[u32]); DIMENSIONS - 1] = [
     (14, &[1, 3, 1, 13, 9, 35, 107]),
     (19, &[1, 3, 1, 5, 27, 61, 31]),
     (21, &[1, 1, 5, 11, 19, 41, 61]),
-    (28, &[1, 3, 5, 3, 3, 13, 69]),
-    (31, &[1, 1, 7, 13, 1, 19, 1]),
-    (32, &[1, 3, 7, 5, 13, 19, 59]),
-    (37, &[1, 1, 3, 9, 25, 29, 41]),
-    (41, &[1, 3, 5, 13, 23, 1, 55]),
-    (42, &[1, 3, 7, 3, 13, 59, 17]),
-    (50, &[1, 3, 1, 3, 5, 53, 69]),
-    (55, &[1, 1, 5, 5, 23, 33, 13]),
-    (56, &[1, 1, 7, 7, 1, 61, 123]),
-    (59, &[1, 1, 7, 9, 13, 61, 49]),
-    (62, &[1, 3, 3, 5, 3, 55, 33]),
-    (14, &[1, 3, 1, 15, 31, 13, 49, 245]),
-    (21, &[1, 3, 5, 15, 31, 59, 63, 97]),
-    (22, &[1, 3, 1, 11, 11, 11, 77, 249]),
-    (38, &[1, 3, 1, 11, 27, 43, 71, 9]),
-    (47, &[1, 1, 7, 15, 21, 11, 81, 45]),
 ];
 
 fn directions() -> [[u32; 32]; DIMENSIONS] {
